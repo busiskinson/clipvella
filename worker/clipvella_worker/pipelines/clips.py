@@ -12,7 +12,7 @@ from ..loop import JobContext
 from ..media import ffmpeg
 from ..media.ffmpeg import OUTPUT_SIZE, MediaInfo
 from ..storage import clip_thumb_path, clip_video_path
-from .common import Deps, fetch_source, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
+from .common import Deps, StorageFull, ensure_space, fetch_source, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
 
 log = logging.getLogger("clipvella.clips")
 
@@ -26,7 +26,10 @@ def length_range(value: str | None) -> tuple[float, float]:
     return LENGTH_RANGE.get(key, LENGTH_RANGE["auto"])
 
 
-def _render_one(deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None) -> None:
+def _render_one(
+    deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None, src_offset: float = 0.0
+) -> None:
+    """Renders one clip. `src` starts at `src_offset` seconds of the original video (a downloaded section)."""
     owner, project_id, clip_id = clip["owner_id"], clip["project_id"], clip["id"]
     deps.db.update("clips", clip_id, {"status": "rendering", "error": None})
     out = ctx.workdir / f"{clip_id}.mp4"
@@ -38,10 +41,11 @@ def _render_one(deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaI
         subs = subs_dir / "subs.ass"
         in_range = [x for x in words if clip["start_s"] <= x.start < clip["end_s"]]
         subs.write_text(to_ass(in_range, style, w, h, offset=clip["start_s"]), encoding="utf-8")
-    ffmpeg.cut_clip(src, out, clip["start_s"], clip["end_s"], aspect, info, subs, max_mb=max_upload_mb())
+    ffmpeg.cut_clip(src, out, clip["start_s"] - src_offset, clip["end_s"] - src_offset, aspect, info, subs, max_mb=max_upload_mb())
     thumb = ffmpeg.thumbnail(out, ctx.workdir / f"{clip_id}.jpg", min(1.0, (clip["end_s"] - clip["start_s"]) / 2))
     probe = ffmpeg.probe(out)
 
+    ensure_space(deps, owner, out.stat().st_size + thumb.stat().st_size)
     vpath, tpath = clip_video_path(owner, project_id, clip_id), clip_thumb_path(owner, project_id, clip_id)
     vsize = deps.storage.upload("media", vpath, out, "video/mp4")
     tsize = deps.storage.upload("thumbnails", tpath, thumb, "image/jpeg")
@@ -108,6 +112,13 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
         try:
             _render_one(deps, ctx, clip, src, info, aspect, words, inp.get("caption_style"))
             rendered += 1
+        except StorageFull as e:
+            # keep what was saved; the rest can't fit
+            for rest in clips[i:]:
+                deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
+            if rendered == 0:
+                raise
+            break
         except Exception as e:  # noqa: BLE001 — one bad clip shouldn't lose the others
             log.error("clip %s failed: %s", clip["id"], e)
             deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
