@@ -269,3 +269,15 @@ def test_oversized_render_fails_with_plain_message(tmp_path, test_video, monkeyp
         clips.run_analyze(job, ctx, deps)
     [clip] = db.tables["clips"].values()
     assert "storage limit" in clip["error"]
+
+
+def test_length_targets_and_legacy_values():
+    from clipvella_worker.pipelines.clips import length_range
+
+    assert length_range("60") == (55.0, 65.0)
+    assert length_range("30") == (25.0, 35.0)
+    assert length_range("90") == (85.0, 95.0)
+    assert length_range("60-90") == (85.0, 95.0)
+    assert length_range("15-30") == (25.0, 35.0)
+    assert length_range(None) == (15.0, 60.0)
+    assert length_range("auto") == (15.0, 60.0)

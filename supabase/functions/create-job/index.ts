@@ -13,7 +13,8 @@ type JobType = "analyze_and_clip" | "render_clip" | "transcribe" | "render_expor
 type Fail = { ok: false; code: "forbidden" | "invalid" | "storage_full" | "unauthorized" | "server"; message: string };
 
 const ASPECTS = ["9:16", "1:1", "4:5", "16:9"];
-const LENGTHS = ["auto", "15-30", "30-60", "60-90"];
+const LENGTHS = ["auto", "30", "60", "90"];
+const LEGACY_LENGTH: Record<string, string> = { "15-30": "30", "30-60": "60", "60-90": "90" };
 const STORAGE_LIMIT = Number(Deno.env.get("STORAGE_LIMIT_BYTES") ?? 1024 * 1024 * 1024);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,9 +27,10 @@ function validate(type: JobType, input: Record<string, unknown>): { ok: true; in
   switch (type) {
     case "analyze_and_clip": {
       const count = Number(input.count);
+      const length = LEGACY_LENGTH[String(input.length)] ?? String(input.length);
       if (!isUuid(input.project_id) || !isUuid(input.asset_id)) return bad("project_id and asset_id are required.");
-      if (!Number.isInteger(count) || count < 1 || count > 12) return bad("count must be between 1 and 12.");
-      if (!LENGTHS.includes(String(input.length))) return bad("length must be auto, 15-30, 30-60 or 60-90.");
+      if (!Number.isInteger(count) || count < 1 || count > 20) return bad("count must be between 1 and 20.");
+      if (!LENGTHS.includes(length)) return bad("length must be auto, 30, 60 or 90.");
       if (!ASPECTS.includes(String(input.aspect))) return bad("aspect must be 9:16, 1:1, 4:5 or 16:9.");
       if (!lang(input.language)) return bad("language must be a language code or auto.");
       return {
@@ -37,7 +39,7 @@ function validate(type: JobType, input: Record<string, unknown>): { ok: true; in
           project_id: input.project_id,
           asset_id: input.asset_id,
           count,
-          length: input.length,
+          length,
           aspect: input.aspect,
           subtitles: Boolean(input.subtitles),
           language: input.language === "auto" ? null : (input.language ?? null),

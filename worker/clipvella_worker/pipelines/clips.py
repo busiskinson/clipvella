@@ -16,7 +16,14 @@ from .common import Deps, fetch_source, gate_speech, load_transcript, max_upload
 
 log = logging.getLogger("clipvella.clips")
 
-LENGTH_RANGE = {"auto": (15.0, 60.0), "15-30": (15.0, 30.0), "30-60": (30.0, 60.0), "60-90": (60.0, 90.0)}
+# target length ±5 s; "auto" lets the AI choose. Legacy range values map to the nearest target.
+LENGTH_RANGE = {"auto": (15.0, 60.0), "30": (25.0, 35.0), "60": (55.0, 65.0), "90": (85.0, 95.0)}
+LEGACY_LENGTH = {"15-30": "30", "30-60": "60", "60-90": "90"}
+
+
+def length_range(value: str | None) -> tuple[float, float]:
+    key = LEGACY_LENGTH.get(str(value), str(value)) if value else "auto"
+    return LENGTH_RANGE.get(key, LENGTH_RANGE["auto"])
 
 
 def _render_one(deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None) -> None:
@@ -64,7 +71,7 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     inp = job["input"]
     owner, project_id, asset_id = job["owner_id"], inp["project_id"], inp["asset_id"]
     count, aspect = int(inp["count"]), inp["aspect"]
-    min_len, max_len = LENGTH_RANGE[inp.get("length", "auto")]
+    min_len, max_len = length_range(inp.get("length"))
     if deps.highlights is None:
         raise RuntimeError("No highlight model is configured on the worker")
 
