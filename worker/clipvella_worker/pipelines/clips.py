@@ -12,7 +12,9 @@ from ..loop import JobContext
 from ..media import ffmpeg
 from ..media.ffmpeg import OUTPUT_SIZE, MediaInfo
 from ..storage import clip_thumb_path, clip_video_path
-from .common import Deps, StorageFull, ensure_space, fetch_source, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
+from ..media.fetch import FetchError
+from .import_url import plain_error
+from .common import Deps, StorageFull, ensure_space, fetch_source, owned_asset, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
 
 log = logging.getLogger("clipvella.clips")
 
@@ -161,19 +163,38 @@ def run_render_clip(job: dict, ctx: JobContext, deps: Deps) -> dict:
     start = float(inp.get("start_s", clip["start_s"]))
     end = float(inp.get("end_s", clip["end_s"]))
     try:
-        ctx.report(10, "Reading video")
-        _, src, info = fetch_source(deps, clip["source_asset_id"], ctx.workdir, job["owner_id"])
         if start < 0 or end - start < 1:
             raise RuntimeError("A clip must start at 0 s or later and be at least 1 second long.")
-        if end > info.duration + 0.05:
-            raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {info.duration:.1f}s long.")
+        source = owned_asset(deps, clip["source_asset_id"], job["owner_id"])
+        link = project.get("link") or {}
+        offset = 0.0
+        if source.get("kind") == "audio" and link.get("url"):
+            # a long-video clip: the full video isn't stored, so fetch just this part of it again
+            duration = float(link.get("duration") or 0)
+            if duration and end > duration + 0.05:
+                raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {duration:.1f}s long.")
+            if deps.fetcher is None:
+                raise RuntimeError("Link import isn't available on this worker (yt-dlp isn't installed).")
+            ctx.report(10, "Downloading this part of the video")
+            offset = max(0.0, start - 2.0)
+            stop = min(duration, end + 2.0) if duration else end + 2.0
+            try:
+                src = deps.fetcher.download_section(link["url"], offset, stop, ctx.workdir)
+            except FetchError as e:
+                raise RuntimeError(plain_error(str(e))) from e
+            info = ffmpeg.probe(src)
+        else:
+            ctx.report(10, "Reading video")
+            _, src, info = fetch_source(deps, clip["source_asset_id"], ctx.workdir, job["owner_id"])
+            if end > info.duration + 0.05:
+                raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {info.duration:.1f}s long.")
         words = None
         if inp.get("subtitles"):
             rows = deps.db.select("transcripts", order="created_at", asset_id=clip["source_asset_id"])
             words = load_transcript(rows[0]).words if rows else None
         aspect = (project.get("settings") or {}).get("clipper", {}).get("aspect") or project.get("aspect") or "9:16"
         ctx.report(40, "Rendering clip")
-        _render_one(deps, ctx, {**clip, "start_s": start, "end_s": end}, src, info, aspect, words, inp.get("caption_style"))
+        _render_one(deps, ctx, {**clip, "start_s": start, "end_s": end}, src, info, aspect, words, inp.get("caption_style"), src_offset=offset)
     except Exception as e:
         # keep the previous version playable and say why the re-render didn't happen
         deps.db.update("clips", clip["id"], {"status": "ready" if clip.get("output_asset_id") else "failed", "error": str(e)[:500]})

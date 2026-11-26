@@ -249,3 +249,43 @@ def test_settle_clip_link_keeps_project_with_ready_clips():
     db.add("clips", {"owner_id": "u1", "project_id": p["id"], "status": "ready"})
     settle_job(db, {"id": "j", "type": "clip_link", "project_id": p["id"], "input": {"project_id": p["id"]}})
     assert db.one("projects", p["id"])["status"] == "ready"
+
+from pathlib import Path  # noqa: E402
+
+
+# ---------------- re-trim a long-video clip (render_clip) ----------------
+
+
+def _long_clip(tmp_path, video):
+    db, deps, job, ctx, project = link_setup(tmp_path, video, 3600)
+    pid = project["id"]
+    db.update("projects", pid, {"link": {"url": URL, "platform": "youtube", "duration": 3600.0}, "settings": {"clipper": {"aspect": "9:16"}}})
+    audio = _seed_long(db, pid)
+    clip = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 1200.0, "end_s": 1230.0, "title": "Old",
+                            "status": "ready", "output_asset_id": "existing"})
+    return db, deps, ctx, clip
+
+
+@needs_ffmpeg
+def test_retrim_long_clip_downloads_section(tmp_path, test_video):
+    from clipvella_worker.pipelines import clips
+
+    db, deps, ctx, clip = _long_clip(tmp_path, test_video)
+    job = {"id": "r1", "type": "render_clip", "owner_id": "u1", "input": {"clip_id": clip["id"], "start_s": 1205.0, "end_s": 1240.0, "subtitles": False}}
+    out = clips.run_render_clip(job, ctx, deps)
+    assert deps.fetcher.calls["sections"] == [(1203.0, 1242.0)]
+    saved = db.one("clips", clip["id"])
+    assert (saved["start_s"], saved["end_s"], saved["status"]) == (1205.0, 1240.0, "ready")
+    assert out["start_s"] == 1205.0
+
+
+def test_retrim_long_clip_past_the_end_is_refused(tmp_path):
+    from clipvella_worker.pipelines import clips
+
+    db, deps, ctx, clip = _long_clip(tmp_path, Path("unused.mp4"))
+    job = {"id": "r2", "type": "render_clip", "owner_id": "u1", "input": {"clip_id": clip["id"], "start_s": 3590.0, "end_s": 3700.0, "subtitles": False}}
+    with pytest.raises(RuntimeError, match="only 3600.0s long"):
+        clips.run_render_clip(job, ctx, deps)
+    assert deps.fetcher.calls["sections"] == []
+    saved = db.one("clips", clip["id"])
+    assert (saved["start_s"], saved["status"]) == (1200.0, "ready")
