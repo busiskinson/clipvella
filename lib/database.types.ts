@@ -8,7 +8,7 @@ type Enums_ = {
   asset_status: "uploading" | "ready" | "failed";
   clip_status: "pending" | "rendering" | "ready" | "failed";
   job_status: "queued" | "running" | "succeeded" | "failed" | "canceled";
-  job_type: "analyze_and_clip" | "render_clip" | "transcribe" | "render_export" | "import_url";
+  job_type: "analyze_and_clip" | "render_clip" | "transcribe" | "render_export" | "import_url" | "check_link" | "clip_link";
   project_kind: "clip" | "edit" | "captions" | "import";
   project_status: "draft" | "processing" | "ready";
 };
