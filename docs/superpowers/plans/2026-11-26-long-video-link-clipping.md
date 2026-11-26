@@ -212,6 +212,7 @@ Videos of 10 minutes or less reuse today's full import plus analyze. Longer vide
     6. Render each clip: `download_section`, then `_render_one(..., src_offset=max(0, start-2))`.
     7. Project update: `link` gets title, thumbnail and duration; `status` becomes `ready`; `settings.clipper` is stored.
   - Progress stages are the ones in the spec's flow table.
+  - If `download_section` raises `FetchError`, fall back to one full ≤720p download (reused for the remaining clips) only when duration ≤ 1800 s; otherwise fail that clip with the platform's plain message. Pin it with `test_section_failure_falls_back_for_30_min_videos`.
 - [ ] **Step 4:** Run `uv run pytest -q`. Expected: the whole worker suite passes.
 - [ ] **Step 5:** Commit: `feat(worker): clip_link — paste a link, get clips (long videos audio-first, resumable)`.
 
