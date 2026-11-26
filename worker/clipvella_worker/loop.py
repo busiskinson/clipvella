@@ -44,7 +44,7 @@ def settle_job(db: Any, job: dict[str, Any]) -> None:
     inp = job.get("input") or {}
     project_id = job.get("project_id") or inp.get("project_id")
     try:
-        if job["type"] == "analyze_and_clip" and project_id:
+        if job["type"] in ("analyze_and_clip", "clip_link") and project_id:
             for c in db.select("clips", project_id=project_id):
                 if c["status"] in ("pending", "rendering"):
                     db.update("clips", c["id"], {"status": "failed", "error": "Processing stopped before this clip was rendered."})
@@ -56,6 +56,11 @@ def settle_job(db: Any, job: dict[str, Any]) -> None:
                     c["id"],
                     {"status": "ready" if c.get("output_asset_id") else "failed", "error": "The re-render didn't finish; the previous version is kept."},
                 )
+        if project_id and job["type"] == "clip_link":
+            p = db.one("projects", project_id)
+            if p and p.get("status") == "processing":
+                kept = any(c.get("status") == "ready" for c in db.select("clips", project_id=project_id))
+                db.update("projects", project_id, {"status": "ready" if (p.get("source_asset_id") or kept) else "draft"})
         if project_id and job["type"] == "import_url":
             p = db.one("projects", project_id)
             if p and p.get("status") == "processing" and not p.get("source_asset_id"):

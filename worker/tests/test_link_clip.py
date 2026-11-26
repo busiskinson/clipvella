@@ -59,3 +59,193 @@ def test_check_link_refuses_unsupported_site(tmp_path):
     assert not deps.fetcher.downloaded
 
 
+
+
+# ---------------- clip_link pipeline ----------------
+
+import shutil  # noqa: E402
+
+import pytest  # noqa: E402
+
+from clipvella_worker.ai.base import RawMoment, Segment, Transcript, Word  # noqa: E402
+from clipvella_worker.loop import settle_job  # noqa: E402
+from clipvella_worker.media.fetch import FetchError  # noqa: E402
+from clipvella_worker.pipelines import clip_link  # noqa: E402
+from test_pipelines import FakeHighlights, FakeStorage, needs_ffmpeg, test_video  # noqa: E402,F401
+
+
+class FakeLinkFetcher:
+    def __init__(self, info, video, fail_sections=False):
+        self.info, self.video, self.fail_sections = info, video, fail_sections
+        self.calls = {"download": 0, "audio": 0, "sections": []}
+
+    def probe(self, url):
+        return self.info
+
+    def download(self, url, workdir, progress):
+        self.calls["download"] += 1
+        dest = workdir / "download.mp4"
+        shutil.copy(self.video, dest)
+        return dest
+
+    def download_audio(self, url, workdir, progress):
+        self.calls["audio"] += 1
+        progress(1.0)
+        dest = workdir / "audio.mp4"
+        shutil.copy(self.video, dest)
+        return dest
+
+    def download_section(self, url, start, end, workdir, max_height=1080):
+        self.calls["sections"].append((start, end))
+        if self.fail_sections:
+            raise FetchError("ERROR: [youtube] x: this site does not support download ranges")
+        dest = workdir / f"section-{int(start * 1000)}.mp4"
+        shutil.copy(self.video, dest)
+        return dest
+
+
+class CountingTranscriber:
+    def __init__(self, words):
+        self.words, self.calls = words, 0
+
+    def transcribe(self, audio, language):
+        self.calls += 1
+        return Transcript(self.words, [Segment(w.text, w.start, w.end) for w in self.words], "en", "fake", "fake")
+
+
+LONG_WORDS = [Word("big", 1000.5, 1001.0), Word("moment", 1001.2, 1001.8), Word("second", 2000.5, 2001.0), Word("one", 2001.2, 2001.6)]
+LONG_MOMENTS = [RawMoment(1000.0, 1030.0, title="First", score=90), RawMoment(2000.0, 2030.0, title="Second", score=80)]
+
+
+def link_setup(tmp_path, video, duration, moments=LONG_MOMENTS, attempts=1, fail_sections=False, language=None):
+    db = FakeDb()
+    project = db.add("projects", {"owner_id": "u1", "name": "Importing video", "kind": "clip", "status": "processing", "settings": {}, "link": {"url": URL, "platform": "youtube"}})
+    fetcher = FakeLinkFetcher({**INFO, "duration": duration, "title": "Weekly stream", "thumbnail": "https://i.ytimg.com/t.jpg"}, video, fail_sections)
+    deps = Deps(db=db, storage=FakeStorage(tmp_path, video), transcriber=CountingTranscriber(LONG_WORDS), highlights=FakeHighlights(moments), fetcher=fetcher)
+    job = {
+        "id": "j1", "type": "clip_link", "owner_id": "u1", "project_id": project["id"], "attempts": attempts,
+        "input": {"project_id": project["id"], "url": URL, "platform": "youtube", "rights_confirmed": True, "count": 2, "length": "30",
+                  "aspect": "9:16", "subtitles": True, "language": language, "caption_style": None},
+    }
+    work = tmp_path / f"work{attempts}"
+    work.mkdir(exist_ok=True)
+    return db, deps, job, JobContext(workdir=work), project
+
+
+def audio_path(pid):
+    return f"u1/projects/{pid}/audio/source.ogg"
+
+
+@needs_ffmpeg
+def test_short_link_imports_then_clips(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 6, moments=[RawMoment(1.0, 4.0, title="Intro", score=80)])
+    out = clip_link.run(job, ctx, deps)
+    p = db.one("projects", project["id"])
+    assert out["long"] is False and out["clips"] >= 1
+    assert p["source_asset_id"] and db.one("media_assets", p["source_asset_id"])["kind"] == "upload"
+    assert deps.fetcher.calls["audio"] == 0 and deps.fetcher.calls["sections"] == []
+
+
+@needs_ffmpeg
+def test_long_link_audio_first(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600)
+    out = clip_link.run(job, ctx, deps)
+    pid = project["id"]
+    [audio] = [a for a in db.tables["media_assets"].values() if a.get("kind") == "audio"]
+    assert (audio["bucket"], audio["path"]) == ("media", audio_path(pid))
+    p = db.one("projects", pid)
+    assert not p.get("source_asset_id")
+    assert p["status"] == "ready" and p["name"] == "Weekly stream"
+    assert p["link"]["duration"] == 3600 and p["link"]["thumbnail"] == "https://i.ytimg.com/t.jpg" and p["link"]["url"] == URL
+    assert deps.fetcher.calls["sections"] == [(998.0, 1032.0), (1998.0, 2032.0)]
+    assert deps.fetcher.calls["download"] == 0
+    clips = list(db.tables["clips"].values())
+    assert len(clips) == 2 and all(c["status"] == "ready" and c["source_asset_id"] == audio["id"] for c in clips)
+    assert out == {"clips": 2, "failed": 0, "duration": 3600.0, "long": True}
+
+
+def _seed_long(db, pid, words=LONG_WORDS, language="en"):
+    audio = db.add("media_assets", {"owner_id": "u1", "kind": "audio", "bucket": "media", "path": audio_path(pid), "size_bytes": 1000, "status": "ready"})
+    db.add("transcripts", {"owner_id": "u1", "asset_id": audio["id"], "project_id": pid, "provider": "fake", "model": "fake", "language": language,
+                           "text": "", "segments": [{"text": w.text, "start": w.start, "end": w.end} for w in words],
+                           "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words], "created_at": "2026-11-26T00:00:00Z"})
+    return audio
+
+
+@needs_ffmpeg
+def test_resume_skips_finished_work(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=2)
+    pid = project["id"]
+    audio = _seed_long(db, pid)
+    done = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 1000.0, "end_s": 1030.0, "title": "First",
+                            "status": "ready", "output_asset_id": "existing-video"})
+    todo = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 2000.0, "end_s": 2030.0, "title": "Second",
+                            "status": "rendering"})
+    clip_link.run(job, ctx, deps)
+    assert deps.fetcher.calls["audio"] == 0 and deps.transcriber.calls == 0
+    assert db.one("clips", done["id"])["output_asset_id"] == "existing-video"
+    assert db.one("clips", todo["id"])["status"] == "ready"
+    assert deps.fetcher.calls["sections"] == [(1998.0, 2032.0)]
+
+
+@needs_ffmpeg
+def test_regenerate_reuses_transcript(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=1)
+    pid = project["id"]
+    audio = _seed_long(db, pid)
+    old = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 10.0, "end_s": 40.0, "title": "Old", "status": "ready"})
+    clip_link.run(job, ctx, deps)
+    assert deps.fetcher.calls["audio"] == 0 and deps.transcriber.calls == 0
+    assert old["id"] not in db.tables["clips"]
+    assert sorted(c["title"] for c in db.tables["clips"].values()) == ["First", "Second"]
+
+
+@needs_ffmpeg
+def test_language_change_retranscribes(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, language="fr")
+    _seed_long(db, project["id"], language="en")
+    clip_link.run(job, ctx, deps)
+    assert deps.transcriber.calls == 1 and deps.fetcher.calls["audio"] == 0
+
+
+@needs_ffmpeg
+def test_section_failure_falls_back_for_30_min_videos(tmp_path, test_video):
+    import subprocess
+
+    from test_pipelines import FFMPEG
+
+    looped = tmp_path / "looped.mp4"  # 60 s stand-in for the full download
+    subprocess.run([FFMPEG, "-y", "-stream_loop", "9", "-i", str(test_video), "-c", "copy", str(looped)], check=True, capture_output=True)
+    moments = [RawMoment(1.0, 28.0, title="A", score=90), RawMoment(30.0, 57.0, title="B", score=80)]
+    db, deps, job, ctx, project = link_setup(tmp_path, looped, 1500, moments=moments, fail_sections=True)
+    deps.transcriber.words = [Word("a", 1.5, 2.0), Word("b", 30.5, 31.0)]
+    out = clip_link.run(job, ctx, deps)
+    assert deps.fetcher.calls["download"] == 1
+    assert out["clips"] == 2
+
+
+@needs_ffmpeg
+def test_section_failure_on_long_video_fails_clips_plainly(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, fail_sections=True)
+    with pytest.raises(RuntimeError, match="None of the clips could be rendered"):
+        clip_link.run(job, ctx, deps)
+    errors = {c["error"] for c in db.tables["clips"].values()}
+    assert all(e and e.startswith("The platform refused the download") for e in errors)
+    assert deps.fetcher.calls["download"] == 0
+
+
+def test_settle_clip_link_failure():
+    db = FakeDb()
+    p = db.add("projects", {"owner_id": "u1", "status": "processing"})
+    c = db.add("clips", {"owner_id": "u1", "project_id": p["id"], "status": "pending"})
+    settle_job(db, {"id": "j", "type": "clip_link", "project_id": p["id"], "input": {"project_id": p["id"]}})
+    assert db.one("clips", c["id"])["status"] == "failed"
+    assert db.one("projects", p["id"])["status"] == "draft"
+
+
+def test_settle_clip_link_keeps_project_with_ready_clips():
+    db = FakeDb()
+    p = db.add("projects", {"owner_id": "u1", "status": "processing"})
+    db.add("clips", {"owner_id": "u1", "project_id": p["id"], "status": "ready"})
+    settle_job(db, {"id": "j", "type": "clip_link", "project_id": p["id"], "input": {"project_id": p["id"]}})
+    assert db.one("projects", p["id"])["status"] == "ready"

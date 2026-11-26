@@ -63,6 +63,14 @@ def probe(path: Path) -> MediaInfo:
     return MediaInfo(duration, int(video.get("width", 0)), int(video.get("height", 0)), any(s.get("codec_type") == "audio" for s in streams))
 
 
+def audio_duration(path: Path) -> float:
+    """Length in seconds of any media file (audio-only files included)."""
+    proc = subprocess.run([ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError("This file couldn't be read as audio.")
+    return float(json.loads(proc.stdout or "{}").get("format", {}).get("duration") or 0)
+
+
 def crop_filter(aspect: str, src_w: int, src_h: int) -> str:
     """Centre-crop to the target aspect, then scale to the output size."""
     num, den = RATIO_EXPR[aspect]

@@ -34,7 +34,7 @@ def main() -> int:
     from .loop import run_forever
     from .media.analysis import scene_cuts, speech_segments
     from .media.fetch import YtDlpFetcher
-    from .pipelines import clips, export, import_url, transcribe
+    from .pipelines import check_link, clip_link, clips, export, import_url, transcribe
     from .pipelines.common import Deps
     from .storage import Storage
 
@@ -55,6 +55,8 @@ def main() -> int:
         "render_clip": lambda job, ctx: clips.run_render_clip(job, ctx, deps),
         "render_export": lambda job, ctx: export.run(job, ctx, deps),
         "import_url": lambda job, ctx: import_url.run(job, ctx, deps),
+        "check_link": lambda job, ctx: check_link.run(job, ctx, deps),
+        "clip_link": lambda job, ctx: clip_link.run(job, ctx, deps),
     }
     try:
         run_forever(db, cfg, handlers, caps)
