@@ -10,6 +10,7 @@ A requeued job (attempts > 1) resumes: it reuses the stored audio and transcript
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,8 +39,25 @@ LANGUAGE_NAMES = {
 }
 
 
-def audio_path(owner: str, project_id: str) -> str:
-    return f"{owner}/projects/{project_id}/audio/source.ogg"
+def audio_path(owner: str, project_id: str, url: str) -> str:
+    """Keyed to the link, so pasting a different video into the same project never reuses another video's audio."""
+    key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+    return f"{owner}/projects/{project_id}/audio/{key}.ogg"
+
+
+def _when(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def clips_of_this_job(clips: list[dict], job: dict) -> list[dict]:
+    """Clips created by this job (after it was queued): a requeued job resumes these, never an earlier run's clips."""
+    since = _when(job.get("created_at"))
+    if since is None:
+        return []
+    return [c for c in clips if (_when(c.get("created_at")) or since) >= since]
 
 
 def same_language(stored: str | None, wanted: str | None) -> bool:
@@ -71,16 +89,18 @@ def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
 def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: str, url: str, info: dict, settings: dict) -> dict:
     work = ctx.workdir
     audio, ogg, wav = _audio(deps, ctx, owner, project_id, url)
+    already_ready = 0
     duration = float(info.get("duration") or ffmpeg.audio_duration(ogg))
 
     transcript, speech = _transcript(deps, ctx, owner, project_id, audio["id"], ogg, wav, settings.get("language"))
     if not transcript.words:
         raise RuntimeError("No speech found in this video")
 
-    existing = deps.db.select("clips", project_id=project_id)
-    if int(job.get("attempts") or 1) > 1 and existing:
-        # resuming after the worker stopped: keep what's done, finish the rest
-        todo = [c for c in existing if c.get("status") != "ready"]
+    mine = clips_of_this_job(deps.db.select("clips", project_id=project_id), job)
+    if int(job.get("attempts") or 1) > 1 and mine:
+        # resuming after the worker stopped: keep what this job already finished, render the rest
+        todo = [c for c in mine if c.get("status") != "ready"]
+        already_ready = len(mine) - len(todo)
     else:
         ctx.report(55, "Finding highlights")
         count = int(settings["count"])
@@ -113,7 +133,8 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
             if src != full.get("path"):
                 src.unlink(missing_ok=True)
 
-    render_clips(deps, ctx, todo, render, (60, 95))
+    if todo:
+        render_clips(deps, ctx, todo, render, (60, 95), already_ready=already_ready)
     clips = deps.db.select("clips", project_id=project_id)
     ready = sum(1 for c in clips if c.get("status") == "ready")
     title = str(info.get("title") or "").strip()[:200] or "Imported video"
@@ -127,7 +148,7 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
 def _audio(deps: Deps, ctx: JobContext, owner: str, project_id: str, url: str) -> tuple[dict, Path, Path]:
     """The stored audio asset (downloading and saving it the first time) plus local 16 kHz Opus + WAV copies."""
     work = ctx.workdir
-    path = audio_path(owner, project_id)
+    path = audio_path(owner, project_id, url)
     stored = [a for a in deps.db.select("media_assets", path=path) if a.get("owner_id") == owner]
     if stored:
         ctx.report(5, "Reading saved audio")

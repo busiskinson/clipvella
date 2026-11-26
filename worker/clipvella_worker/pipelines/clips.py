@@ -13,7 +13,7 @@ from ..media import ffmpeg
 from ..media.ffmpeg import OUTPUT_SIZE, MediaInfo
 from ..storage import clip_thumb_path, clip_video_path
 from ..media.fetch import FetchError
-from .import_url import plain_error
+from .import_url import check_link, plain_error
 from .common import Deps, StorageFull, ensure_space, fetch_source, owned_asset, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
 
 log = logging.getLogger("clipvella.clips")
@@ -83,7 +83,7 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     return analyze_local(deps, ctx, owner, project_id, asset_id, src, info, inp)
 
 
-def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: tuple[int, int]) -> tuple[int, int]:
+def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: tuple[int, int], already_ready: int = 0) -> tuple[int, int]:
     """Renders clips one by one with render(clip, index). One bad clip never loses the others; full storage stops the run.
 
     Returns (rendered, failed). Raises if nothing could be rendered.
@@ -99,13 +99,13 @@ def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: t
             # keep what was saved; the rest can't fit
             for rest in clips[i:]:
                 deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
-            if rendered == 0:
+            if rendered + already_ready == 0:
                 raise
             break
         except Exception as e:  # noqa: BLE001 - one bad clip shouldn't lose the others
             log.error("clip %s failed: %s", clip["id"], e)
             deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
-    if rendered == 0:
+    if rendered + already_ready == 0:
         raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
     return rendered, len(clips) - rendered
 
@@ -173,6 +173,7 @@ def run_render_clip(job: dict, ctx: JobContext, deps: Deps) -> dict:
             duration = float(link.get("duration") or 0)
             if duration and end > duration + 0.05:
                 raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {duration:.1f}s long.")
+            check_link(link["url"])
             if deps.fetcher is None:
                 raise RuntimeError("Link import isn't available on this worker (yt-dlp isn't installed).")
             ctx.report(10, "Downloading this part of the video")

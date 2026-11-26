@@ -123,7 +123,7 @@ def link_setup(tmp_path, video, duration, moments=LONG_MOMENTS, attempts=1, fail
     fetcher = FakeLinkFetcher({**INFO, "duration": duration, "title": "Weekly stream", "thumbnail": "https://i.ytimg.com/t.jpg"}, video, fail_sections)
     deps = Deps(db=db, storage=FakeStorage(tmp_path, video), transcriber=CountingTranscriber(LONG_WORDS), highlights=FakeHighlights(moments), fetcher=fetcher)
     job = {
-        "id": "j1", "type": "clip_link", "owner_id": "u1", "project_id": project["id"], "attempts": attempts,
+        "id": "j1", "type": "clip_link", "owner_id": "u1", "project_id": project["id"], "attempts": attempts, "created_at": "2026-11-26T10:00:00+00:00",
         "input": {"project_id": project["id"], "url": URL, "platform": "youtube", "rights_confirmed": True, "count": 2, "length": "30",
                   "aspect": "9:16", "subtitles": True, "language": language, "caption_style": None},
     }
@@ -132,8 +132,8 @@ def link_setup(tmp_path, video, duration, moments=LONG_MOMENTS, attempts=1, fail
     return db, deps, job, JobContext(workdir=work), project
 
 
-def audio_path(pid):
-    return f"u1/projects/{pid}/audio/source.ogg"
+def audio_path(pid, url=URL):
+    return clip_link.audio_path("u1", pid, url)
 
 
 @needs_ffmpeg
@@ -178,9 +178,9 @@ def test_resume_skips_finished_work(tmp_path, test_video):
     pid = project["id"]
     audio = _seed_long(db, pid)
     done = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 1000.0, "end_s": 1030.0, "title": "First",
-                            "status": "ready", "output_asset_id": "existing-video"})
+                            "status": "ready", "output_asset_id": "existing-video", "created_at": "2026-11-26T10:05:00+00:00"})
     todo = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 2000.0, "end_s": 2030.0, "title": "Second",
-                            "status": "rendering"})
+                            "status": "rendering", "created_at": "2026-11-26T10:05:00+00:00"})
     clip_link.run(job, ctx, deps)
     assert deps.fetcher.calls["audio"] == 0 and deps.transcriber.calls == 0
     assert db.one("clips", done["id"])["output_asset_id"] == "existing-video"
@@ -193,7 +193,8 @@ def test_regenerate_reuses_transcript(tmp_path, test_video):
     db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=1)
     pid = project["id"]
     audio = _seed_long(db, pid)
-    old = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 10.0, "end_s": 40.0, "title": "Old", "status": "ready"})
+    old = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 10.0, "end_s": 40.0, "title": "Old", "status": "ready",
+                           "created_at": "2026-11-26T09:00:00+00:00"})
     clip_link.run(job, ctx, deps)
     assert deps.fetcher.calls["audio"] == 0 and deps.transcriber.calls == 0
     assert old["id"] not in db.tables["clips"]
@@ -289,3 +290,73 @@ def test_retrim_long_clip_past_the_end_is_refused(tmp_path):
     assert deps.fetcher.calls["sections"] == []
     saved = db.one("clips", clip["id"])
     assert (saved["start_s"], saved["status"]) == (1200.0, "ready")
+
+
+# ---------------- final-review fixes ----------------
+
+OTHER_URL = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+
+
+@needs_ffmpeg
+def test_different_link_on_same_project_downloads_fresh_audio(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600)
+    pid = project["id"]
+    _seed_long(db, pid, words=[Word("old", 1000.5, 1001.0)], language="en")
+    # the stored audio + transcript belong to another video
+    for a in db.tables["media_assets"].values():
+        if a.get("kind") == "audio":
+            a["path"] = audio_path(pid, OTHER_URL)
+    clip_link.run(job, ctx, deps)
+    assert deps.fetcher.calls["audio"] == 1 and deps.transcriber.calls == 1
+    assert any(a.get("path") == audio_path(pid) for a in db.tables["media_assets"].values())
+
+
+@needs_ffmpeg
+def test_resume_with_every_clip_ready_succeeds(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=2)
+    pid = project["id"]
+    audio = _seed_long(db, pid)
+    for start in (1000.0, 2000.0):
+        db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": start, "end_s": start + 30, "title": "T",
+                         "status": "ready", "output_asset_id": "x", "created_at": "2026-11-26T10:05:00+00:00"})
+    out = clip_link.run(job, ctx, deps)
+    assert out["clips"] == 2 and out["failed"] == 0
+    assert deps.fetcher.calls["sections"] == []
+
+
+@needs_ffmpeg
+def test_resume_where_the_rest_hit_storage_full_still_succeeds(tmp_path, test_video, monkeypatch):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=2)
+    pid = project["id"]
+    audio = _seed_long(db, pid)
+    db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 1000.0, "end_s": 1030.0, "title": "Saved",
+                     "status": "ready", "output_asset_id": "x", "created_at": "2026-11-26T10:05:00+00:00"})
+    left = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 2000.0, "end_s": 2030.0, "title": "Left",
+                            "status": "pending", "created_at": "2026-11-26T10:05:00+00:00"})
+    monkeypatch.setenv("STORAGE_LIMIT_BYTES", "1")
+    out = clip_link.run(job, ctx, deps)
+    assert out["clips"] == 1 and out["failed"] == 1
+    assert db.one("clips", left["id"])["error"] == "Storage is full — delete old projects to save more clips"
+
+
+@needs_ffmpeg
+def test_crashed_regenerate_does_not_resume_previous_runs_clips(tmp_path, test_video):
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, attempts=2)
+    pid = project["id"]
+    audio = _seed_long(db, pid)
+    old = db.add("clips", {"owner_id": "u1", "project_id": pid, "source_asset_id": audio["id"], "start_s": 10.0, "end_s": 40.0, "title": "Old",
+                           "status": "ready", "created_at": "2026-11-26T09:00:00+00:00"})
+    clip_link.run(job, ctx, deps)
+    assert old["id"] not in db.tables["clips"]
+    assert sorted(c["title"] for c in db.tables["clips"].values()) == ["First", "Second"]
+
+
+def test_retrim_refuses_links_outside_supported_platforms(tmp_path):
+    from clipvella_worker.pipelines import clips
+
+    db, deps, ctx, clip = _long_clip(tmp_path, Path("unused.mp4"))
+    db.update("projects", clip["project_id"], {"link": {"url": "http://169.254.169.254/latest", "duration": 3600.0}})
+    job = {"id": "r3", "type": "render_clip", "owner_id": "u1", "input": {"clip_id": clip["id"], "start_s": 1205.0, "end_s": 1240.0, "subtitles": False}}
+    with pytest.raises(RuntimeError, match="TikTok, YouTube and Facebook"):
+        clips.run_render_clip(job, ctx, deps)
+    assert deps.fetcher.calls["sections"] == []
