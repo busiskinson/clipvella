@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { FileVideo, FolderOpen, Link2, Loader2, Replace, UploadCloud } from "lucide-react";
+import { ExternalLink, FileVideo, FolderOpen, Link2, Loader2, Replace, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LinkImport } from "./link-import";
@@ -10,6 +10,7 @@ import { CardHeader, GlassCard } from "@/components/common/page";
 import { MAX_UPLOAD_MB, validateVideo } from "@/lib/upload";
 import type { AssetRow, ProjectRow } from "@/lib/data/projects";
 import type { Project } from "@/lib/types";
+import { PLATFORM_LABEL, type ResolvedMedia } from "@/lib/platforms";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +24,7 @@ export function SourcePanel({
   onPick,
   onLink,
   importing,
+  linkSource,
 }: {
   project: ProjectRow | null;
   asset: AssetRow | null;
@@ -31,8 +33,10 @@ export function SourcePanel({
   uploadPct: number | null;
   onFile: (file: File) => void;
   onPick: (projectId: string) => void;
-  onLink: (url: string) => Promise<void>;
+  onLink: (url: string, meta: ResolvedMedia | null) => Promise<void>;
   importing: boolean;
+  /** the project's clips come from a pasted link (clip_link), so its source is the link itself */
+  linkSource: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -121,7 +125,7 @@ export function SourcePanel({
         </TabsList>
         <TabsContent value="file">{dropZone}</TabsContent>
         <TabsContent value="link">
-          <LinkImport onImport={onLink} busy={importing} initialUrl={(project?.link as { url?: string } | null)?.url ?? ""} />
+          <LinkImport onGetClips={onLink} busy={importing} initialUrl={(project?.link as { url?: string } | null)?.url ?? ""} />
         </TabsContent>
       </Tabs>
       {candidates.length > 0 && !uploading && !importing && (
@@ -181,7 +185,9 @@ export function SourcePanel({
               </Button>
             </div>
           </div>
-        ) : project?.link && !asset && !importing ? (
+        ) : linkSource && project?.link && !changing ? (
+          <LinkSourceCard link={project.link as unknown as LinkSource} fallbackTitle={project.name} onChange={() => setChanging(true)} />
+        ) : project?.link && !asset && !importing && !linkSource ? (
           <div className="grid gap-4">
             <p className="rounded-xl border border-warning/25 bg-warning/[0.07] p-3 text-sm text-muted-foreground">
               <span className="font-medium text-foreground">{project.name}</span> is a linked video without a file yet. Import it from the link
@@ -194,5 +200,55 @@ export function SourcePanel({
         )}
       </div>
     </GlassCard>
+  );
+}
+
+interface LinkSource {
+  url: string;
+  platform?: keyof typeof PLATFORM_LABEL;
+  title?: string | null;
+  thumbnail?: string | null;
+  duration?: number | null;
+  author?: string | null;
+}
+
+/** Source card for a project clipped from a link: the full video isn't stored, only its clips (and audio). */
+function LinkSourceCard({ link, fallbackTitle, onChange }: { link: LinkSource; fallbackTitle: string; onChange: () => void }) {
+  const long = (link.duration ?? 0) > 600;
+  return (
+    <div className="grid gap-4 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] sm:items-center">
+      <div className="relative aspect-video overflow-hidden rounded-xl border border-white/[0.08] bg-black">
+        {link.thumbnail ? (
+          // eslint-disable-next-line @next/next/no-img-element -- platform thumbnails come from varying CDN hosts
+          <img src={link.thumbnail} alt="" referrerPolicy="no-referrer" className="absolute inset-0 size-full object-cover" />
+        ) : (
+          <div className="grid size-full place-items-center text-sm text-muted-foreground">No preview</div>
+        )}
+      </div>
+      <div className="min-w-0">
+        <p className="line-clamp-2 text-sm font-medium">{link.title || fallbackTitle}</p>
+        <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5">
+            <dt className="text-xs text-muted-foreground">Platform</dt>
+            <dd className="mt-0.5 font-medium">{link.platform ? PLATFORM_LABEL[link.platform] : "Link"}</dd>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5">
+            <dt className="text-xs text-muted-foreground">Length</dt>
+            <dd className="mt-0.5 font-medium tabular-nums">{link.duration ? formatDuration(link.duration) : "Checking…"}</dd>
+          </div>
+        </dl>
+        {long && <p className="mt-2 text-xs text-muted-foreground">Long video — only the clips are saved, not the full stream.</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="glass" size="sm" onClick={onChange}>
+            <Replace aria-hidden /> Use a different video
+          </Button>
+          <Button variant="ghost" size="sm" asChild>
+            <a href={link.url} target="_blank" rel="noreferrer noopener">
+              <ExternalLink aria-hidden /> Open original
+            </a>
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

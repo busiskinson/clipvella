@@ -9,7 +9,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useClipperStore } from "@/stores/clipper-store";
 import { createClient } from "@/lib/supabase/client";
 import { createProject, deleteProject, getProjectRow, getSignedUrl, updateProject, type AssetRow, type ProjectRow } from "@/lib/data/projects";
-import { parseVideoLink } from "@/lib/platforms";
+import { parseVideoLink, type ResolvedMedia } from "@/lib/platforms";
 import { createJob, latestJob, useJob } from "@/lib/data/jobs";
 import { listClips, useClipsRealtime } from "@/lib/data/clips";
 import { useQuery } from "@/lib/data/use-query";
@@ -29,12 +29,19 @@ export function ClipperWorkspace() {
   const defaults = useSettingsStore();
 
   // Loaded state is tagged with the project id it belongs to, so switching projects never shows stale data.
-  const [loaded, setLoaded] = useState<{ id: string; project: ProjectRow | null; asset: AssetRow | null; videoUrl: string | null }>({ id: "", project: null, asset: null, videoUrl: null });
+  const [loaded, setLoaded] = useState<{ id: string; project: ProjectRow | null; asset: AssetRow | null; videoUrl: string | null; linkSource: boolean }>({
+    id: "",
+    project: null,
+    asset: null,
+    videoUrl: null,
+    linkSource: false,
+  });
   const [jobFor, setJobFor] = useState<{ id: string; jobId: string | null }>({ id: "", jobId: null });
   const current = projectId && loaded.id === projectId ? loaded : null;
   const project = current?.project ?? null;
   const asset = current?.asset ?? null;
   const videoUrl = current?.videoUrl ?? null;
+  const linkSource = !!current?.linkSource && !asset;
   const jobId = projectId && jobFor.id === projectId ? jobFor.jobId : null;
   const setJobId = (id: string | null) => projectId && setJobFor({ id: projectId, jobId: id });
   const [importFor, setImportFor] = useState<{ id: string; jobId: string | null }>({ id: "", jobId: null });
@@ -42,6 +49,8 @@ export function ClipperWorkspace() {
   const [startingImport, setStartingImport] = useState(false);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const job = useJob(jobId);
+  // reload when a clipping job finishes: a short link import attaches its video, a long one fills in title/length
+  const jobDone = job?.status === "succeeded";
   const importJob = useJob(importJobId);
   const importDone = importJob?.status === "succeeded";
   const importing = startingImport || importJob?.status === "queued" || importJob?.status === "running";
@@ -63,7 +72,9 @@ export function ClipperWorkspace() {
     (async () => {
       try {
         const p = await getProjectRow(projectId);
-        const last = await latestJob(projectId, "analyze_and_clip");
+        const [clipJob, linkJob] = await Promise.all([latestJob(projectId, "analyze_and_clip"), latestJob(projectId, "clip_link")]);
+        // show whichever clipping run is newest
+        const last = [clipJob, linkJob].filter(Boolean).sort((a, b) => Date.parse(b!.created_at) - Date.parse(a!.created_at))[0] ?? null;
         const lastImport = p.source_asset_id ? null : await latestJob(projectId, "import_url");
         let a: AssetRow | null = null;
         let url: string | null = null;
@@ -74,7 +85,7 @@ export function ClipperWorkspace() {
           url = await getSignedUrl(a.bucket, a.path);
         }
         if (!alive) return;
-        setLoaded({ id: projectId, project: p, asset: a, videoUrl: url });
+        setLoaded({ id: projectId, project: p, asset: a, videoUrl: url, linkSource: !!linkJob });
         setJobFor({ id: projectId, jobId: last?.id ?? null });
         setImportFor({ id: projectId, jobId: lastImport?.id ?? null });
       } catch (e) {
@@ -84,8 +95,8 @@ export function ClipperWorkspace() {
     return () => {
       alive = false;
     };
-    // importDone: reload once the worker has attached the imported video
-  }, [projectId, importDone]);
+    // importDone / jobDone: reload once the worker has attached the video or finished clipping
+  }, [projectId, importDone, jobDone]);
 
   const candidates = useMemo(() => (projects ?? []).filter((p) => p.sourceAssetId && p.id !== projectId && (p.kind === "import" || p.kind === "clip")), [projects, projectId]);
 
@@ -95,7 +106,7 @@ export function ClipperWorkspace() {
       const up = await uploadVideo(file, { onProgress: setUploadPct });
       if (project && !project.source_asset_id && (project.kind === "clip" || project.kind === "import")) {
         await updateProject(project.id, { source_asset_id: up.asset.id, thumbnail_asset_id: up.thumbnail?.id ?? null, status: "ready" });
-        setLoaded({ id: project.id, project: { ...project, source_asset_id: up.asset.id }, asset: up.asset, videoUrl: await getSignedUrl(up.asset.bucket, up.asset.path) });
+        setLoaded({ id: project.id, project: { ...project, source_asset_id: up.asset.id }, asset: up.asset, videoUrl: await getSignedUrl(up.asset.bucket, up.asset.path), linkSource: false });
       } else {
         const p = await createProject({
           name: file.name.replace(/\.[^.]+$/, "").slice(0, 200) || "New clip project",
@@ -115,28 +126,33 @@ export function ClipperWorkspace() {
     }
   };
 
-  const onLink = async (url: string) => {
+  // Paste link → Get clips: one clip_link job downloads (all of a short video, or only audio + the chosen moments of a long one) and clips it.
+  const onLink = async (url: string, meta: ResolvedMedia | null) => {
     const parsed = parseVideoLink(url);
     if (!parsed.ok) return void toast.error(parsed.message);
     setStartingImport(true);
     let created: ProjectRow | null = null;
     try {
+      const link = { url: parsed.url, platform: parsed.platform, title: meta?.title ?? null, thumbnail: meta?.thumbnail ?? null, author: meta?.author ?? null };
       const reuse = project && !project.source_asset_id && (project.kind === "clip" || project.kind === "import");
       const target =
         reuse && project
           ? project
-          : (created = await createProject({ name: "Importing video…", kind: "clip", aspect: settings.aspect, status: "processing", link: { url: parsed.url, platform: parsed.platform } }));
-      if (reuse && project) await updateProject(project.id, { link: { url: parsed.url, platform: parsed.platform } }, { silent: true });
-      const res = await createJob("import_url", { project_id: target.id, url: parsed.url, rights_confirmed: true });
+          : (created = await createProject({ name: (meta?.title || "Importing video…").slice(0, 200), kind: "clip", aspect: settings.aspect, status: "processing", link }));
+      if (reuse && project) await updateProject(project.id, { link }, { silent: true });
+      const res = await createJob("clip_link", { project_id: target.id, url: parsed.url, rights_confirmed: true, ...clipSettings() });
       if (!res.ok) {
         if (created) await deleteProject(created.id).catch(() => undefined);
-        toast.error("Couldn't start the import", { description: res.message });
+        toast.error("Couldn't start clipping", { description: res.message });
         return;
       }
       if (created) router.replace(`/clipper?project=${created.id}`);
-      else setImportFor({ id: target.id, jobId: res.job.id });
+      else {
+        setLoaded((l) => (l.id === target.id ? { ...l, project: { ...l.project!, link }, linkSource: true } : l));
+        setJobId(res.job.id);
+      }
     } catch (e) {
-      toast.error("Couldn't start the import", { description: e instanceof Error ? e.message : undefined });
+      toast.error("Couldn't start clipping", { description: e instanceof Error ? e.message : undefined });
     } finally {
       setStartingImport(false);
     }
@@ -147,18 +163,24 @@ export function ClipperWorkspace() {
     return { ...DEFAULT_CAPTION_STYLE, ...(tpl?.style ?? {}) };
   };
 
+  const clipSettings = () => ({
+    count: settings.clipCount,
+    length: settings.clipLength,
+    aspect: settings.aspect,
+    subtitles: settings.autoSubtitles,
+    language: settings.subtitleLanguage,
+    caption_style: settings.autoSubtitles ? captionStyle() : null,
+  });
+
   const generate = async () => {
-    if (!project || !asset) return;
-    const res = await createJob("analyze_and_clip", {
-      project_id: project.id,
-      asset_id: asset.id,
-      count: settings.clipCount,
-      length: settings.clipLength,
-      aspect: settings.aspect,
-      subtitles: settings.autoSubtitles,
-      language: settings.subtitleLanguage,
-      caption_style: settings.autoSubtitles ? captionStyle() : null,
-    });
+    if (!project) return;
+    const linkUrl = (project.link as { url?: string } | null)?.url;
+    const res = asset
+      ? await createJob("analyze_and_clip", { project_id: project.id, asset_id: asset.id, ...clipSettings() })
+      : linkSource && linkUrl
+        ? await createJob("clip_link", { project_id: project.id, url: linkUrl, rights_confirmed: true, ...clipSettings() })
+        : null;
+    if (!res) return;
     if (!res.ok) {
       toast.error("Couldn't start clipping", { description: res.message });
       return;
@@ -184,6 +206,7 @@ export function ClipperWorkspace() {
           onPick={(id) => router.replace(`/clipper?project=${id}`)}
           onLink={onLink}
           importing={importing}
+          linkSource={linkSource}
           key={project?.id ?? "none"}
         />
         {importJob && !asset && (
@@ -193,7 +216,7 @@ export function ClipperWorkspace() {
               job={importJob}
               onRetry={() => {
                 const url = (project?.link as { url?: string } | null)?.url;
-                if (url) void onLink(url);
+                if (url) void onLink(url, null);
               }}
               className="border-0 bg-transparent p-0"
             />
@@ -211,7 +234,7 @@ export function ClipperWorkspace() {
         <ClipSettings
           onGenerate={() => void generate()}
           busy={busy}
-          canGenerate={!!asset && uploadPct === null && !importing}
+          canGenerate={(!!asset || linkSource) && uploadPct === null && !importing}
           hasClips={clips.length > 0}
           disabledReason={uploadPct !== null ? "Waiting for the upload to finish." : importing ? "Waiting for the import to finish." : "Add a source video to enable generation."}
         />
