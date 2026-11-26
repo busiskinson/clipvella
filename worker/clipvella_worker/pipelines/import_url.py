@@ -84,10 +84,10 @@ def plain_error(message: str) -> str:
     return f"The platform refused the download: {message.removeprefix('ERROR: ')[:200]}"
 
 
-def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
+def validate_job(job: dict, deps: Deps) -> tuple[str, str, str]:
+    """Checks rights, link and ownership for a link job; returns (owner, project_id, url)."""
     inp = job["input"]
     owner, project_id, url = job["owner_id"], inp["project_id"], str(inp.get("url", "")).strip()
-
     if inp.get("rights_confirmed") is not True:
         raise RuntimeError("Confirm that you own this video or have permission to use it before importing.")
     check_link(url)
@@ -96,19 +96,29 @@ def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
         raise RuntimeError("That project doesn't belong to this job's owner.")
     if deps.fetcher is None:
         raise RuntimeError("Link import isn't available on this worker (yt-dlp isn't installed).")
+    return owner, project_id, url
 
-    ctx.report(5, "Checking link")
+
+def probe_checked(deps: Deps, url: str) -> dict:
     try:
         info = deps.fetcher.probe(url)
     except FetchError as e:
         raise RuntimeError(plain_error(str(e))) from e
     check_info(info)
+    return info
 
-    ctx.report(10, "Downloading video")
-    last = [10]
+
+def import_full(deps: Deps, ctx: JobContext, owner: str, project_id: str, url: str, info: dict, span: tuple[int, int] = (10, 95)):
+    """Downloads the whole video, fits it to storage and saves it as the project's source.
+
+    Returns (asset row, local file, MediaInfo) so callers can keep working on the local copy.
+    """
+    lo, hi = span
+    ctx.report(lo, "Downloading video")
+    last = [lo]
 
     def progress(frac: float) -> None:
-        pct = 10 + int(frac * 50)
+        pct = lo + int(frac * (hi - lo) * 0.6)
         if pct >= last[0] + 5:
             last[0] = pct
             ctx.report(pct, "Downloading video")
@@ -127,7 +137,7 @@ def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
     limit = max_upload_mb()
     size_mb = path.stat().st_size / 1024 / 1024
     if size_mb > limit * 0.95 or path.suffix.lower() != ".mp4" or media.height > 720:
-        ctx.report(65, "Optimizing video")
+        ctx.report(lo + int((hi - lo) * 0.65), "Optimizing video")
         path = ffmpeg.fit_video(path, ctx.workdir / "imported.mp4", media.duration, limit)
         media = ffmpeg.probe(path)
 
@@ -136,7 +146,7 @@ def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
     vpath = f"{owner}/uploads/{asset_id}/{safe_file_name(title)[:110]}.mp4"
     tpath = f"{owner}/uploads/{asset_id}.jpg"
 
-    ctx.report(85, "Saving to your storage")
+    ctx.report(lo + int((hi - lo) * 0.85), "Saving to your storage")
     thumb = ffmpeg.thumbnail(path, ctx.workdir / "poster.jpg", min(1.0, media.duration / 2))
     vsize = deps.storage.upload("uploads", vpath, path, "video/mp4")
     tsize = deps.storage.upload("thumbnails", tpath, thumb, "image/jpeg")
@@ -148,4 +158,13 @@ def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
     )
     poster = deps.db.upsert_asset({**common, "kind": "thumbnail", "bucket": "thumbnails", "path": tpath, "mime": "image/jpeg", "size_bytes": tsize})
     deps.db.update("projects", project_id, {"source_asset_id": asset["id"], "thumbnail_asset_id": poster["id"], "status": "ready", "name": title})
+    return asset, path, media
+
+
+def run(job: dict, ctx: JobContext, deps: Deps) -> dict:
+    owner, project_id, url = validate_job(job, deps)
+    ctx.report(5, "Checking link")
+    info = probe_checked(deps, url)
+    asset, _, media = import_full(deps, ctx, owner, project_id, url, info)
+    title = asset["file_name"][: -len(".mp4")]
     return {"asset_id": asset["id"], "title": title, "duration": media.duration, "platform": info.get("extractor_key")}

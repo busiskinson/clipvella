@@ -74,15 +74,48 @@ def _remove_previous_clips(deps: Deps, project_id: str) -> None:
 def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     inp = job["input"]
     owner, project_id, asset_id = job["owner_id"], inp["project_id"], inp["asset_id"]
-    count, aspect = int(inp["count"]), inp["aspect"]
-    min_len, max_len = length_range(inp.get("length"))
     if deps.highlights is None:
         raise RuntimeError("No highlight model is configured on the worker")
-
     ctx.report(5, "Reading video")
-    asset, src, info = fetch_source(deps, asset_id, ctx.workdir, owner)
+    _, src, info = fetch_source(deps, asset_id, ctx.workdir, owner)
+    return analyze_local(deps, ctx, owner, project_id, asset_id, src, info, inp)
+
+
+def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: tuple[int, int]) -> tuple[int, int]:
+    """Renders clips one by one with render(clip, index). One bad clip never loses the others; full storage stops the run.
+
+    Returns (rendered, failed). Raises if nothing could be rendered.
+    """
+    lo, hi = span
+    rendered = 0
+    for i, clip in enumerate(clips):
+        ctx.report(lo + int((hi - lo) * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
+        try:
+            render(clip, i)
+            rendered += 1
+        except StorageFull as e:
+            # keep what was saved; the rest can't fit
+            for rest in clips[i:]:
+                deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
+            if rendered == 0:
+                raise
+            break
+        except Exception as e:  # noqa: BLE001 - one bad clip shouldn't lose the others
+            log.error("clip %s failed: %s", clip["id"], e)
+            deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
+    if rendered == 0:
+        raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
+    return rendered, len(clips) - rendered
+
+
+def analyze_local(deps: Deps, ctx: JobContext, owner: str, project_id: str, asset_id: str, src: Path, info: MediaInfo, settings: dict) -> dict:
+    """Transcribe, find highlights and render for a video already on this PC (an upload or a short link import)."""
+    count, aspect = int(settings["count"]), settings["aspect"]
+    min_len, max_len = length_range(settings.get("length"))
+    if deps.highlights is None:
+        raise RuntimeError("No highlight model is configured on the worker")
     ctx.report(10, "Transcribing speech")
-    transcript, wav = transcribe_media(deps, src, info, ctx.workdir, inp.get("language"), want_wav=deps.speech is not None)
+    transcript, wav = transcribe_media(deps, src, info, ctx.workdir, settings.get("language"), want_wav=deps.speech is not None)
     ctx.report(40, "Detecting speech")
     vad = deps.speech(wav) if deps.speech and wav else None
     transcript = gate_speech(transcript, vad)
@@ -97,36 +130,25 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     moments = validate_moments(raw, info.duration, speech, scenes, count, min_len, max_len)
 
     _remove_previous_clips(deps, project_id)
-    clips = [
-        deps.db.insert(
-            "clips",
-            {"owner_id": owner, "project_id": project_id, "source_asset_id": asset_id, "start_s": m.start, "end_s": m.end, "title": m.title, "description": m.description, "hashtags": m.hashtags, "score": m.score, "reason": m.reason, "status": "pending"},
-        )
-        for m in moments
-    ]
+    clips = [new_clip(deps, owner, project_id, asset_id, m) for m in moments]
+    words = transcript.words if settings.get("subtitles") else None
+    style = settings.get("caption_style")
+    rendered, failed = render_clips(deps, ctx, clips, lambda clip, _i: _render_one(deps, ctx, clip, src, info, aspect, words, style), (65, 95))
+    save_clipper_settings(deps, project_id, settings)
+    return {"clips": rendered, "failed": failed, "duration": info.duration}
 
-    words = transcript.words if inp.get("subtitles") else None
-    rendered = 0
-    for i, clip in enumerate(clips):
-        ctx.report(65 + int(30 * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
-        try:
-            _render_one(deps, ctx, clip, src, info, aspect, words, inp.get("caption_style"))
-            rendered += 1
-        except StorageFull as e:
-            # keep what was saved; the rest can't fit
-            for rest in clips[i:]:
-                deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
-            if rendered == 0:
-                raise
-            break
-        except Exception as e:  # noqa: BLE001 — one bad clip shouldn't lose the others
-            log.error("clip %s failed: %s", clip["id"], e)
-            deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
-    if rendered == 0:
-        raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
-    settings = {"aspect": aspect, "length": inp.get("length"), "count": count, "subtitles": bool(inp.get("subtitles"))}
-    deps.db.update("projects", project_id, {"status": "ready", "settings": {"clipper": settings}})
-    return {"clips": rendered, "failed": len(clips) - rendered, "duration": info.duration}
+
+def new_clip(deps: Deps, owner: str, project_id: str, source_asset_id: str, m) -> dict:
+    return deps.db.insert(
+        "clips",
+        {"owner_id": owner, "project_id": project_id, "source_asset_id": source_asset_id, "start_s": m.start, "end_s": m.end, "title": m.title,
+         "description": m.description, "hashtags": m.hashtags, "score": m.score, "reason": m.reason, "status": "pending"},
+    )
+
+
+def save_clipper_settings(deps: Deps, project_id: str, settings: dict, extra: dict | None = None) -> None:
+    clipper = {"aspect": settings["aspect"], "length": settings.get("length"), "count": int(settings["count"]), "subtitles": bool(settings.get("subtitles"))}
+    deps.db.update("projects", project_id, {"status": "ready", "settings": {"clipper": clipper}, **(extra or {})})
 
 
 def run_render_clip(job: dict, ctx: JobContext, deps: Deps) -> dict:
