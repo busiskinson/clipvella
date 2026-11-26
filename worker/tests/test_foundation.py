@@ -187,3 +187,49 @@ def test_gemini_reports_overload_when_every_model_fails():
     g = GeminiHighlights(["a", "b"], api_key="k", client=client, backoff=(0,))
     with _pytest.raises(RuntimeError, match="Gemini is busy right now"):
         g.find_moments(Transcript([], []), [], 60, 1, 15, 30)
+
+
+def _groq_ok_body():
+    return {"language": "en", "words": [{"word": "hi", "start": 0.1, "end": 0.4}], "segments": [{"text": "hi", "start": 0.1, "end": 0.4, "no_speech_prob": 0.01}]}
+
+
+def test_groq_waits_out_long_rate_limit(tmp_path):
+    import httpx
+
+    from clipvella_worker.ai.groq_whisper import GroqWhisper
+
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return httpx.Response(429, headers={"retry-after": "1800"}, json={"error": "rate"})
+        return httpx.Response(200, json=_groq_ok_body())
+
+    slept, waited = [], []
+    audio = tmp_path / "a.ogg"
+    audio.write_bytes(b"OggS" + b"\0" * 100)
+    g = GroqWhisper("m", api_key="k", client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=slept.append)
+    g.on_wait = waited.append
+    t = g.transcribe(audio, None)
+    assert [w.text for w in t.words] == ["hi"]
+    assert slept == [1800.0, 1800.0]
+    assert waited == [1800.0, 1800.0]
+
+
+def test_groq_gives_up_after_max_wait(tmp_path):
+    import httpx
+    import pytest
+
+    from clipvella_worker.ai.groq_whisper import GroqWhisper, QuotaExhausted
+
+    slept = []
+    audio = tmp_path / "a.ogg"
+    audio.write_bytes(b"OggS" + b"\0" * 100)
+    g = GroqWhisper(
+        "m", api_key="k", sleep=slept.append, max_wait_s=5400.0,
+        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429, headers={"retry-after": "3000"}, json={}))),
+    )
+    with pytest.raises(QuotaExhausted, match="Groq's free transcription limit was reached. Try again later."):
+        g.transcribe(audio, None)
+    assert sum(slept) <= 5400.0
