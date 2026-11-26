@@ -30,6 +30,43 @@ def _base_options() -> dict[str, Any]:
     }
 
 
+def audio_options(workdir: Path) -> dict[str, Any]:
+    """Audio only: a long stream's audio is tens of MB instead of gigabytes of video."""
+    return {**_base_options(), "format": "bestaudio/best", "outtmpl": str(workdir / "audio.%(ext)s")}
+
+
+def section_options(start: float, end: float, workdir: Path, max_height: int = 1080) -> dict[str, Any]:
+    """Only [start, end] of the video (callers add their own padding); start is clamped at 0."""
+    import yt_dlp.utils
+
+    start = max(0.0, float(start))
+    return {
+        **_base_options(),
+        "format": f"bv*[height<={max_height}][vcodec^=avc1]+ba[ext=m4a]/b[height<={max_height}][ext=mp4]/bv*[height<={max_height}]+ba/b[height<={max_height}]/b",
+        "merge_output_format": "mp4",
+        "download_ranges": yt_dlp.utils.download_range_func(None, [(start, float(end))]),
+        "force_keyframes_at_cuts": True,
+        "outtmpl": str(workdir / f"section-{int(start * 1000)}.%(ext)s"),
+    }
+
+
+def _run(url: str, opts: dict[str, Any], workdir: Path, pattern: str) -> Path:
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            path = Path(ydl.prepare_filename(info))
+    except yt_dlp.utils.DownloadError as e:
+        raise FetchError(str(e)) from e
+    if path.exists():
+        return path
+    found = sorted(workdir.glob(pattern))
+    if not found:
+        raise FetchError("The download finished but no file was produced.")
+    return found[0]
+
+
 class YtDlpFetcher:
     def probe(self, url: str) -> dict[str, Any]:
         import yt_dlp
@@ -68,3 +105,14 @@ class YtDlpFetcher:
                 raise FetchError("The download finished but no video file was produced.")
             path = found[0]
         return path
+
+    def download_audio(self, url: str, workdir: Path, progress: Callable[[float], None]) -> Path:
+        def hook(d: dict[str, Any]) -> None:
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if d.get("status") == "downloading" and total:
+                progress(min(1.0, d.get("downloaded_bytes", 0) / total))
+
+        return _run(url, {**audio_options(workdir), "progress_hooks": [hook]}, workdir, "audio.*")
+
+    def download_section(self, url: str, start: float, end: float, workdir: Path, max_height: int = 1080) -> Path:
+        return _run(url, section_options(start, end, workdir, max_height), workdir, f"section-{int(max(0.0, start) * 1000)}.*")

@@ -42,21 +42,29 @@ def check_link(url: str) -> None:
         raise RuntimeError("Only TikTok, YouTube and Facebook video links can be imported.")
 
 
-def check_info(info: dict) -> None:
-    """Refuses videos the guardrails exclude, before anything is downloaded."""
+def refusal_reason(info: dict) -> str | None:
+    """Why the guardrails exclude this video, or None when it may be imported."""
     if info.get("_type") in ("playlist", "multi_video"):
-        raise RuntimeError("That link is a playlist or channel. Paste a link to a single video.")
+        return "That link is a playlist or channel. Paste a link to a single video."
     if info.get("live_status") in ("is_live", "is_upcoming", "post_live") or info.get("is_live"):
-        raise RuntimeError("Live streams can't be imported. Try again once the recording is published.")
+        return "Live streams can't be imported. Try again once the recording is published."
     availability = info.get("availability")
     if availability in ("private", "needs_auth"):
-        raise RuntimeError("This video is private or needs a login, so it can't be imported. Upload your own copy instead.")
+        return "This video is private or needs a login, so it can't be imported. Upload your own copy instead."
     if availability in ("premium_only", "subscriber_only"):
-        raise RuntimeError("This is a paid or members-only video, so it can't be imported.")
+        return "This is a paid or members-only video, so it can't be imported."
     duration = info.get("duration")
     limit = max_import_seconds()
     if duration and float(duration) > limit:
-        raise RuntimeError(f"This video is longer than {limit / 60:g} minutes, the import limit. Upload a shorter version instead.")
+        return f"This video is longer than {limit / 60:g} minutes, the import limit. Upload a shorter version instead."
+    return None
+
+
+def check_info(info: dict) -> None:
+    """Refuses videos the guardrails exclude, before anything is downloaded."""
+    reason = refusal_reason(info)
+    if reason:
+        raise RuntimeError(reason)
 
 
 def plain_error(message: str) -> str:
