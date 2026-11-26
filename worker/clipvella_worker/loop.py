@@ -131,8 +131,17 @@ class LivePulse:
             raise JobCanceled("Canceled by the user")
         with self._lock:
             self.pct, self.stage = pct, stage
-        self.db.progress(self.job_id, pct, stage)  # raises JobCanceled
-        self.db.beat(self.worker_id, self.capabilities)
+        # progress is best-effort: a dropped connection must never fail the job (a cancel still stops it)
+        try:
+            self.db.progress(self.job_id, pct, stage)
+        except JobCanceled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("progress update failed (will retry with the next heartbeat): %s", e)
+        try:
+            self.db.beat(self.worker_id, self.capabilities)
+        except Exception as e:  # noqa: BLE001
+            log.debug("worker beat failed: %s", e)
 
     def beat(self) -> None:
         with self._lock:
