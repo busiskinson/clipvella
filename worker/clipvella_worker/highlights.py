@@ -82,3 +82,40 @@ def validate_moments(
     if not kept:
         raise NoUsableMoments()
     return kept
+
+
+def find_moments_windowed(
+    model,
+    transcript,
+    duration: float,
+    speech: list[tuple[float, float]],
+    count: int,
+    min_len: float,
+    max_len: float,
+    window_s: float = 1800.0,
+) -> list[Moment]:
+    """Asks the model about each ~30-minute stretch of a long transcript, then keeps the best `count` overall.
+
+    One model call covers the whole transcript when it fits in a single window.
+    """
+    from .ai.base import Transcript
+
+    n = max(1, math.ceil(duration / window_s))
+    if n == 1:
+        raw = model.find_moments(transcript, [], duration, count, min_len, max_len)
+        return validate_moments(raw, duration, speech, [], count, min_len, max_len)
+    per_window = math.ceil(count * 1.5 / n) + 1
+    raw: list[RawMoment] = []
+    for i in range(n):
+        lo, hi = i * window_s, (i + 1) * window_s
+        part = Transcript(
+            words=[w for w in transcript.words if lo <= w.start < hi],
+            segments=[s for s in transcript.segments if lo <= s.start < hi],
+            language=transcript.language,
+            provider=transcript.provider,
+            model=transcript.model,
+        )
+        if not part.segments:
+            continue
+        raw.extend(model.find_moments(part, [], duration, per_window, min_len, max_len))
+    return validate_moments(raw, duration, speech, [], count, min_len, max_len)
