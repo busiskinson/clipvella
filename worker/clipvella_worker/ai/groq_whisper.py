@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Callable
 from pathlib import Path
 
 import httpx
@@ -40,13 +41,28 @@ def _segments_merge(chunks: list[tuple[float, list[Segment]]], overlap: float = 
     return [Segment(w.text, w.start, w.end) for w in words]
 
 
+class QuotaExhausted(RuntimeError):
+    """Groq kept rate-limiting for longer than the worker is willing to wait."""
+
+
 class GroqWhisper:
     provider = "groq"
 
-    def __init__(self, model: str, api_key: str | None = None, client: httpx.Client | None = None):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None = None,
+        client: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        max_wait_s: float = 5400.0,
+    ):
         self.model = model
         self._key = api_key
         self._client = client or httpx.Client(timeout=300)
+        self._sleep = sleep
+        self._max_wait = max_wait_s
+        # set by pipelines to report "waiting for the free transcription limit"; called with the seconds about to be waited
+        self.on_wait: Callable[[float], None] | None = None
 
     def _request(self, audio: Path, language: str | None) -> dict:
         key = self._key or require("GROQ_API_KEY")
@@ -61,7 +77,8 @@ class GroqWhisper:
         }
         if language:
             data["language"] = language
-        for attempt in range(4):
+        waited, attempt = 0.0, 0
+        while True:
             with audio.open("rb") as f:
                 res = self._client.post(
                     ENDPOINT,
@@ -69,15 +86,25 @@ class GroqWhisper:
                     data=data,
                     files={"file": (audio.name, f, "audio/ogg")},
                 )
-            if res.status_code == 429 and attempt < 3:
-                time.sleep(float(res.headers.get("retry-after", 2 ** (attempt + 1))))
+            if res.status_code == 429:
+                # free plan: ~2 h of audio per hour; Groq says how long until the limit resets
+                try:
+                    delay = float(res.headers.get("retry-after", ""))
+                except ValueError:
+                    delay = float(2 ** (attempt + 1))
+                attempt += 1
+                if waited + delay > self._max_wait:
+                    raise QuotaExhausted("Groq's free transcription limit was reached. Try again later.")
+                if self.on_wait:
+                    self.on_wait(delay)
+                self._sleep(delay)
+                waited += delay
                 continue
             if res.status_code == 401:
                 raise RuntimeError("Groq rejected the API key (401). Check GROQ_API_KEY on the worker.")
             if res.status_code >= 400:
                 raise RuntimeError(f"Groq transcription failed ({res.status_code}): {res.text[:300]}")
             return res.json()
-        raise RuntimeError("Groq is rate-limiting transcription. Try again in a few minutes.")
 
     def transcribe_chunks(self, chunks: list[tuple[float, Path]], language: str | None) -> Transcript:
         word_chunks: list[tuple[float, list[Word]]] = []

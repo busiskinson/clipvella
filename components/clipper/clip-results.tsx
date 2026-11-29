@@ -41,11 +41,14 @@ export function ClipResults({
   const wide = aspect === "16:9";
   return (
     <section aria-labelledby="clips-heading" className="grid gap-4">
-      <div className="flex items-center justify-between">
-        <h2 id="clips-heading" className="text-lg font-semibold">
-          Generated clips
-        </h2>
-        <span className="text-xs text-muted-foreground">Best score first</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 id="clips-heading" className="text-lg font-semibold">
+            Generated clips
+          </h2>
+          <span className="text-xs text-muted-foreground">Best score first</span>
+        </div>
+        <DownloadAll clips={clips} />
       </div>
       <ul className={cn("grid gap-4", wide ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3")}>
         {clips.map((clip, i) => (
@@ -200,5 +203,40 @@ function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; a
         </div>
       </div>
     </article>
+  );
+}
+
+const fileName = (title: string | null) => (title || "clip").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "clip";
+
+/** Saves every ready clip, one file each (the browser may ask once to allow several downloads). */
+function DownloadAll({ clips }: { clips: ClipView[] }) {
+  const ready = clips.filter((c) => c.status === "ready" && c.video);
+  const [done, setDone] = useState<number | null>(null);
+  if (ready.length < 2) return null;
+  const run = async () => {
+    setDone(0);
+    try {
+      for (const [i, clip] of ready.entries()) {
+        const a = document.createElement("a");
+        a.href = await getSignedUrl("media", clip.video!.path, 300, `${String(i + 1).padStart(2, "0")}-${fileName(clip.title)}.mp4`);
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setDone(i + 1);
+        await new Promise((r) => setTimeout(r, 800));
+      }
+      toast.success(`Started ${ready.length} downloads`);
+    } catch (err) {
+      toast.error("Couldn't download every clip", { description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setDone(null);
+    }
+  };
+  return (
+    <Button size="sm" variant="glass" onClick={() => void run()} disabled={done !== null} aria-live="polite">
+      {done !== null ? <Loader2 aria-hidden className="animate-spin" /> : <Download aria-hidden />}
+      {done !== null ? `Downloading ${done} of ${ready.length}…` : `Download all (${ready.length})`}
+    </Button>
   );
 }

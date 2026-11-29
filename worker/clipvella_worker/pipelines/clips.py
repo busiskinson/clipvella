@@ -12,14 +12,26 @@ from ..loop import JobContext
 from ..media import ffmpeg
 from ..media.ffmpeg import OUTPUT_SIZE, MediaInfo
 from ..storage import clip_thumb_path, clip_video_path
-from .common import Deps, fetch_source, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
+from ..media.fetch import FetchError
+from .import_url import check_link, plain_error
+from .common import Deps, StorageFull, ensure_space, fetch_source, owned_asset, gate_speech, load_transcript, max_upload_mb, save_transcript, transcribe_media
 
 log = logging.getLogger("clipvella.clips")
 
-LENGTH_RANGE = {"auto": (15.0, 60.0), "15-30": (15.0, 30.0), "30-60": (30.0, 60.0), "60-90": (60.0, 90.0)}
+# target length ±5 s; "auto" lets the AI choose. Legacy range values map to the nearest target.
+LENGTH_RANGE = {"auto": (15.0, 60.0), "30": (25.0, 35.0), "60": (55.0, 65.0), "90": (85.0, 95.0)}
+LEGACY_LENGTH = {"15-30": "30", "30-60": "60", "60-90": "90"}
 
 
-def _render_one(deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None) -> None:
+def length_range(value: str | None) -> tuple[float, float]:
+    key = LEGACY_LENGTH.get(str(value), str(value)) if value else "auto"
+    return LENGTH_RANGE.get(key, LENGTH_RANGE["auto"])
+
+
+def _render_one(
+    deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None, src_offset: float = 0.0
+) -> None:
+    """Renders one clip. `src` starts at `src_offset` seconds of the original video (a downloaded section)."""
     owner, project_id, clip_id = clip["owner_id"], clip["project_id"], clip["id"]
     deps.db.update("clips", clip_id, {"status": "rendering", "error": None})
     out = ctx.workdir / f"{clip_id}.mp4"
@@ -31,10 +43,11 @@ def _render_one(deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaI
         subs = subs_dir / "subs.ass"
         in_range = [x for x in words if clip["start_s"] <= x.start < clip["end_s"]]
         subs.write_text(to_ass(in_range, style, w, h, offset=clip["start_s"]), encoding="utf-8")
-    ffmpeg.cut_clip(src, out, clip["start_s"], clip["end_s"], aspect, info, subs, max_mb=max_upload_mb())
+    ffmpeg.cut_clip(src, out, clip["start_s"] - src_offset, clip["end_s"] - src_offset, aspect, info, subs, max_mb=max_upload_mb())
     thumb = ffmpeg.thumbnail(out, ctx.workdir / f"{clip_id}.jpg", min(1.0, (clip["end_s"] - clip["start_s"]) / 2))
     probe = ffmpeg.probe(out)
 
+    ensure_space(deps, owner, out.stat().st_size + thumb.stat().st_size)
     vpath, tpath = clip_video_path(owner, project_id, clip_id), clip_thumb_path(owner, project_id, clip_id)
     vsize = deps.storage.upload("media", vpath, out, "video/mp4")
     tsize = deps.storage.upload("thumbnails", tpath, thumb, "image/jpeg")
@@ -63,15 +76,48 @@ def _remove_previous_clips(deps: Deps, project_id: str) -> None:
 def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     inp = job["input"]
     owner, project_id, asset_id = job["owner_id"], inp["project_id"], inp["asset_id"]
-    count, aspect = int(inp["count"]), inp["aspect"]
-    min_len, max_len = LENGTH_RANGE[inp.get("length", "auto")]
     if deps.highlights is None:
         raise RuntimeError("No highlight model is configured on the worker")
-
     ctx.report(5, "Reading video")
-    asset, src, info = fetch_source(deps, asset_id, ctx.workdir, owner)
+    _, src, info = fetch_source(deps, asset_id, ctx.workdir, owner)
+    return analyze_local(deps, ctx, owner, project_id, asset_id, src, info, inp)
+
+
+def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: tuple[int, int], already_ready: int = 0) -> tuple[int, int]:
+    """Renders clips one by one with render(clip, index). One bad clip never loses the others; full storage stops the run.
+
+    Returns (rendered, failed). Raises if nothing could be rendered.
+    """
+    lo, hi = span
+    rendered = 0
+    for i, clip in enumerate(clips):
+        ctx.report(lo + int((hi - lo) * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
+        try:
+            render(clip, i)
+            rendered += 1
+        except StorageFull as e:
+            # keep what was saved; the rest can't fit
+            for rest in clips[i:]:
+                deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
+            if rendered + already_ready == 0:
+                raise
+            break
+        except Exception as e:  # noqa: BLE001 - one bad clip shouldn't lose the others
+            log.error("clip %s failed: %s", clip["id"], e)
+            deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
+    if rendered + already_ready == 0:
+        raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
+    return rendered, len(clips) - rendered
+
+
+def analyze_local(deps: Deps, ctx: JobContext, owner: str, project_id: str, asset_id: str, src: Path, info: MediaInfo, settings: dict) -> dict:
+    """Transcribe, find highlights and render for a video already on this PC (an upload or a short link import)."""
+    count, aspect = int(settings["count"]), settings["aspect"]
+    min_len, max_len = length_range(settings.get("length"))
+    if deps.highlights is None:
+        raise RuntimeError("No highlight model is configured on the worker")
     ctx.report(10, "Transcribing speech")
-    transcript, wav = transcribe_media(deps, src, info, ctx.workdir, inp.get("language"), want_wav=deps.speech is not None)
+    transcript, wav = transcribe_media(deps, src, info, ctx.workdir, settings.get("language"), want_wav=deps.speech is not None)
     ctx.report(40, "Detecting speech")
     vad = deps.speech(wav) if deps.speech and wav else None
     transcript = gate_speech(transcript, vad)
@@ -86,29 +132,25 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
     moments = validate_moments(raw, info.duration, speech, scenes, count, min_len, max_len)
 
     _remove_previous_clips(deps, project_id)
-    clips = [
-        deps.db.insert(
-            "clips",
-            {"owner_id": owner, "project_id": project_id, "source_asset_id": asset_id, "start_s": m.start, "end_s": m.end, "title": m.title, "description": m.description, "hashtags": m.hashtags, "score": m.score, "reason": m.reason, "status": "pending"},
-        )
-        for m in moments
-    ]
+    clips = [new_clip(deps, owner, project_id, asset_id, m) for m in moments]
+    words = transcript.words if settings.get("subtitles") else None
+    style = settings.get("caption_style")
+    rendered, failed = render_clips(deps, ctx, clips, lambda clip, _i: _render_one(deps, ctx, clip, src, info, aspect, words, style), (65, 95))
+    save_clipper_settings(deps, project_id, settings)
+    return {"clips": rendered, "failed": failed, "duration": info.duration}
 
-    words = transcript.words if inp.get("subtitles") else None
-    rendered = 0
-    for i, clip in enumerate(clips):
-        ctx.report(65 + int(30 * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
-        try:
-            _render_one(deps, ctx, clip, src, info, aspect, words, inp.get("caption_style"))
-            rendered += 1
-        except Exception as e:  # noqa: BLE001 — one bad clip shouldn't lose the others
-            log.error("clip %s failed: %s", clip["id"], e)
-            deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
-    if rendered == 0:
-        raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
-    settings = {"aspect": aspect, "length": inp.get("length"), "count": count, "subtitles": bool(inp.get("subtitles"))}
-    deps.db.update("projects", project_id, {"status": "ready", "settings": {"clipper": settings}})
-    return {"clips": rendered, "failed": len(clips) - rendered, "duration": info.duration}
+
+def new_clip(deps: Deps, owner: str, project_id: str, source_asset_id: str, m) -> dict:
+    return deps.db.insert(
+        "clips",
+        {"owner_id": owner, "project_id": project_id, "source_asset_id": source_asset_id, "start_s": m.start, "end_s": m.end, "title": m.title,
+         "description": m.description, "hashtags": m.hashtags, "score": m.score, "reason": m.reason, "status": "pending"},
+    )
+
+
+def save_clipper_settings(deps: Deps, project_id: str, settings: dict, extra: dict | None = None) -> None:
+    clipper = {"aspect": settings["aspect"], "length": settings.get("length"), "count": int(settings["count"]), "subtitles": bool(settings.get("subtitles"))}
+    deps.db.update("projects", project_id, {"status": "ready", "settings": {"clipper": clipper}, **(extra or {})})
 
 
 def run_render_clip(job: dict, ctx: JobContext, deps: Deps) -> dict:
@@ -121,19 +163,39 @@ def run_render_clip(job: dict, ctx: JobContext, deps: Deps) -> dict:
     start = float(inp.get("start_s", clip["start_s"]))
     end = float(inp.get("end_s", clip["end_s"]))
     try:
-        ctx.report(10, "Reading video")
-        _, src, info = fetch_source(deps, clip["source_asset_id"], ctx.workdir, job["owner_id"])
         if start < 0 or end - start < 1:
             raise RuntimeError("A clip must start at 0 s or later and be at least 1 second long.")
-        if end > info.duration + 0.05:
-            raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {info.duration:.1f}s long.")
+        source = owned_asset(deps, clip["source_asset_id"], job["owner_id"])
+        link = project.get("link") or {}
+        offset = 0.0
+        if source.get("kind") == "audio" and link.get("url"):
+            # a long-video clip: the full video isn't stored, so fetch just this part of it again
+            duration = float(link.get("duration") or 0)
+            if duration and end > duration + 0.05:
+                raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {duration:.1f}s long.")
+            check_link(link["url"])
+            if deps.fetcher is None:
+                raise RuntimeError("Link import isn't available on this worker (yt-dlp isn't installed).")
+            ctx.report(10, "Downloading this part of the video")
+            offset = max(0.0, start - 2.0)
+            stop = min(duration, end + 2.0) if duration else end + 2.0
+            try:
+                src = deps.fetcher.download_section(link["url"], offset, stop, ctx.workdir)
+            except FetchError as e:
+                raise RuntimeError(plain_error(str(e))) from e
+            info = ffmpeg.probe(src)
+        else:
+            ctx.report(10, "Reading video")
+            _, src, info = fetch_source(deps, clip["source_asset_id"], ctx.workdir, job["owner_id"])
+            if end > info.duration + 0.05:
+                raise RuntimeError(f"The clip ends at {end:.1f}s but the video is only {info.duration:.1f}s long.")
         words = None
         if inp.get("subtitles"):
             rows = deps.db.select("transcripts", order="created_at", asset_id=clip["source_asset_id"])
             words = load_transcript(rows[0]).words if rows else None
         aspect = (project.get("settings") or {}).get("clipper", {}).get("aspect") or project.get("aspect") or "9:16"
         ctx.report(40, "Rendering clip")
-        _render_one(deps, ctx, {**clip, "start_s": start, "end_s": end}, src, info, aspect, words, inp.get("caption_style"))
+        _render_one(deps, ctx, {**clip, "start_s": start, "end_s": end}, src, info, aspect, words, inp.get("caption_style"), src_offset=offset)
     except Exception as e:
         # keep the previous version playable and say why the re-render didn't happen
         deps.db.update("clips", clip["id"], {"status": "ready" if clip.get("output_asset_id") else "failed", "error": str(e)[:500]})

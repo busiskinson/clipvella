@@ -66,6 +66,9 @@ class FakeDb:
                 return True
         return False
 
+    def owner_storage_bytes(self, owner_id):
+        return sum(int(r.get("size_bytes") or 0) for r in self.tables["media_assets"].values() if r.get("owner_id") == owner_id)
+
     def upsert_asset(self, row):
         for r in self.tables["media_assets"].values():
             if r["bucket"] == row["bucket"] and r["path"] == row["path"]:
@@ -269,3 +272,67 @@ def test_oversized_render_fails_with_plain_message(tmp_path, test_video, monkeyp
         clips.run_analyze(job, ctx, deps)
     [clip] = db.tables["clips"].values()
     assert "storage limit" in clip["error"]
+
+
+def test_length_targets_and_legacy_values():
+    from clipvella_worker.pipelines.clips import length_range
+
+    assert length_range("60") == (55.0, 65.0)
+    assert length_range("30") == (25.0, 35.0)
+    assert length_range("90") == (85.0, 95.0)
+    assert length_range("60-90") == (85.0, 95.0)
+    assert length_range("15-30") == (25.0, 35.0)
+    assert length_range(None) == (15.0, 60.0)
+    assert length_range("auto") == (15.0, 60.0)
+
+
+@needs_ffmpeg
+def test_render_from_offset_section(tmp_path, test_video):
+    db, deps, job, ctx, project = setup(tmp_path, test_video, WORDS, [])
+    clip = db.add("clips", {"owner_id": "u1", "project_id": project["id"], "start_s": 101.0, "end_s": 104.0, "title": "Later", "status": "pending"})
+    info = ffmpeg.probe(test_video)
+    clips._render_one(deps, ctx, clip, test_video, info, "9:16", [Word("hey", 101.2, 101.6)], None, src_offset=100.0)
+    out = ffmpeg.probe(ctx.workdir / f"{clip['id']}.mp4")
+    assert abs(out.duration - 3.0) <= 0.3
+    ass = (ctx.workdir / f"subs-{clip['id']}" / "subs.ass").read_text(encoding="utf-8")
+    assert "0:00:00.20" in ass  # 101.2 s on the original timeline = 0.2 s into the clip
+    assert db.one("clips", clip["id"])["status"] == "ready"
+
+
+def test_storage_full_stops_upload(tmp_path, monkeypatch):
+    from clipvella_worker.pipelines.common import StorageFull, ensure_space
+
+    monkeypatch.setenv("STORAGE_LIMIT_BYTES", "1000")
+    db = FakeDb()
+    db.add("media_assets", {"owner_id": "u1", "bucket": "media", "path": "u1/x", "size_bytes": 990})
+    deps = Deps(db=db, storage=None)
+    ensure_space(deps, "u1", 5)
+    with pytest.raises(StorageFull, match="Storage is full — delete old projects to save more clips"):
+        ensure_space(deps, "u1", 20)
+
+
+@needs_ffmpeg
+def test_storage_full_mid_run_keeps_saved_clips(tmp_path, test_video, monkeypatch):
+    long_video = tmp_path / "long.mp4"
+    subprocess.run([FFMPEG, "-y", "-stream_loop", "9", "-i", str(test_video), "-c", "copy", str(long_video)], check=True, capture_output=True)
+    moments = [RawMoment(1.0, 17.0, title="A", score=90), RawMoment(20.0, 36.0, title="B", score=80), RawMoment(40.0, 56.0, title="C", score=70)]
+    db, deps, job, ctx, project = setup(tmp_path, long_video, WORDS, moments)
+    deps.storage.source = long_video
+    job["input"].update(subtitles=False, length="auto")
+    calls = {"n": 0}
+    real = deps.storage.upload
+
+    def upload(bucket, path, src, content_type):
+        if bucket == "media":
+            calls["n"] += 1
+            if calls["n"] == 2:
+                monkeypatch.setenv("STORAGE_LIMIT_BYTES", "1")
+        return real(bucket, path, src, content_type)
+
+    deps.storage.upload = upload
+    out = clips.run_analyze(job, ctx, deps)
+    statuses = sorted((c["title"], c["status"]) for c in db.tables["clips"].values())
+    assert out["clips"] == 2 and out["failed"] == 1
+    assert statuses == [("A", "ready"), ("B", "ready"), ("C", "failed")]
+    failed = [c for c in db.tables["clips"].values() if c["status"] == "failed"][0]
+    assert failed["error"] == "Storage is full — delete old projects to save more clips"

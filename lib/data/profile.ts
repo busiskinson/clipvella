@@ -3,6 +3,7 @@
 import { createClient } from "@/lib/supabase/client";
 import type { Json } from "@/lib/database.types";
 import { DEFAULT_SETTINGS, type Settings } from "@/stores/settings-store";
+import { normalizeClipLength } from "@/lib/clip-length";
 
 export interface LoadedProfile {
   userId: string;
@@ -23,7 +24,13 @@ export async function fetchProfile(): Promise<LoadedProfile | null> {
   return {
     userId: auth.user.id,
     email: auth.user.email ?? "",
-    settings: { ...DEFAULT_SETTINGS, ...stored, displayName: data.display_name, workspace: data.workspace },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...stored,
+      defaultClipLength: normalizeClipLength((stored as Partial<Settings>).defaultClipLength ?? DEFAULT_SETTINGS.defaultClipLength),
+      displayName: data.display_name,
+      workspace: data.workspace,
+    },
   };
 }
 

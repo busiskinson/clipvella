@@ -63,9 +63,9 @@ export function ClipSettings({
           size="sm"
           options={[
             { value: "auto", label: "Auto" },
-            { value: "15-30", label: "15–30s" },
-            { value: "30-60", label: "30–60s" },
-            { value: "60-90", label: "60–90s" },
+            { value: "30", label: "~30s" },
+            { value: "60", label: "~60s" },
+            { value: "90", label: "~90s" },
           ]}
         />
       </div>
@@ -75,7 +75,7 @@ export function ClipSettings({
         <AspectPicker value={s.aspect} onChange={(aspect) => s.set({ aspect })} />
       </div>
 
-      <SliderField label="Number of clips" value={s.clipCount} min={3} max={12} onChange={(clipCount) => s.set({ clipCount })} />
+      <SliderField label="Number of clips" value={s.clipCount} min={3} max={20} onChange={(clipCount) => s.set({ clipCount })} />
 
       <div className="flex gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4 text-sm">
         <ScanFace aria-hidden className="mt-0.5 size-4 shrink-0 text-lavender" />

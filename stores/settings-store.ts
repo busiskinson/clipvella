@@ -1,5 +1,6 @@
 "use client";
 
+import type { ClipLength } from "@/lib/clip-length";
 import { create } from "zustand";
 import { toast } from "sonner";
 import type { AspectRatio } from "@/lib/types";
@@ -8,7 +9,7 @@ export interface Settings {
   displayName: string;
   workspace: string;
   defaultAspect: AspectRatio;
-  defaultClipLength: "15-30" | "30-60" | "60-90" | "auto";
+  defaultClipLength: ClipLength;
   exportQuality: "720p" | "1080p" | "4k";
   exportFps: "24" | "30" | "60";
   autoCaptions: boolean;
@@ -23,7 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   displayName: "Creator",
   workspace: "My Studio",
   defaultAspect: "9:16",
-  defaultClipLength: "30-60",
+  defaultClipLength: "60",
   exportQuality: "1080p",
   exportFps: "30",
   autoCaptions: true,

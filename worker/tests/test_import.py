@@ -68,7 +68,7 @@ def test_import_saves_video_and_attaches_it_to_the_project(tmp_path, test_video)
         ({**INFO, "availability": "needs_auth"}, "private or needs a login"),
         ({**INFO, "availability": "premium_only"}, "paid or members-only"),
         ({**INFO, "live_status": "is_live"}, "Live streams"),
-        ({**INFO, "duration": 11 * 60}, "longer than 10 minutes"),
+        ({**INFO, "duration": 181 * 60}, "longer than 180 minutes"),
         ({**INFO, "_type": "playlist"}, "playlist"),
     ],
 )
@@ -137,3 +137,7 @@ def test_fit_args_scale_down_to_720p_and_cap_bitrate():
     args = ffmpeg.fit_video_args(Path("in.mp4"), Path("out.mp4"), duration=600, max_mb=50)
     joined = " ".join(args)
     assert "scale=-2:'min(720,ih)'" in joined and "-maxrate" in joined
+
+
+def test_ended_livestream_is_allowed():
+    import_url.check_info({**INFO, "live_status": "was_live", "duration": 2 * 3600})

@@ -187,3 +187,143 @@ def test_gemini_reports_overload_when_every_model_fails():
     g = GeminiHighlights(["a", "b"], api_key="k", client=client, backoff=(0,))
     with _pytest.raises(RuntimeError, match="Gemini is busy right now"):
         g.find_moments(Transcript([], []), [], 60, 1, 15, 30)
+
+
+def _groq_ok_body():
+    return {"language": "en", "words": [{"word": "hi", "start": 0.1, "end": 0.4}], "segments": [{"text": "hi", "start": 0.1, "end": 0.4, "no_speech_prob": 0.01}]}
+
+
+def test_groq_waits_out_long_rate_limit(tmp_path):
+    import httpx
+
+    from clipvella_worker.ai.groq_whisper import GroqWhisper
+
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return httpx.Response(429, headers={"retry-after": "1800"}, json={"error": "rate"})
+        return httpx.Response(200, json=_groq_ok_body())
+
+    slept, waited = [], []
+    audio = tmp_path / "a.ogg"
+    audio.write_bytes(b"OggS" + b"\0" * 100)
+    g = GroqWhisper("m", api_key="k", client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=slept.append)
+    g.on_wait = waited.append
+    t = g.transcribe(audio, None)
+    assert [w.text for w in t.words] == ["hi"]
+    assert slept == [1800.0, 1800.0]
+    assert waited == [1800.0, 1800.0]
+
+
+def test_groq_gives_up_after_max_wait(tmp_path):
+    import httpx
+    import pytest
+
+    from clipvella_worker.ai.groq_whisper import GroqWhisper, QuotaExhausted
+
+    slept = []
+    audio = tmp_path / "a.ogg"
+    audio.write_bytes(b"OggS" + b"\0" * 100)
+    g = GroqWhisper(
+        "m", api_key="k", sleep=slept.append, max_wait_s=5400.0,
+        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429, headers={"retry-after": "3000"}, json={}))),
+    )
+    with pytest.raises(QuotaExhausted, match="Groq's free transcription limit was reached. Try again later."):
+        g.transcribe(audio, None)
+    assert sum(slept) <= 5400.0
+
+
+# ---- worker <-> Supabase connection safety (live bug: ConnectionTerminated error_code:9 during a download) ----
+
+class ChainClient:
+    """Stands in for the supabase client: every builder call returns itself; execute() records overlap."""
+
+    def __init__(self, delay=0.05, fail_first=False):
+        import threading
+
+        self.delay, self.fail_first = delay, fail_first
+        self.active = self.max_active = self.calls = 0
+        self._lock = threading.Lock()
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self
+
+    def execute(self):
+        import time
+        from types import SimpleNamespace
+
+        import httpx
+
+        with self._lock:
+            self.active += 1
+            self.calls += 1
+            self.max_active = max(self.max_active, self.active)
+            n = self.calls
+        try:
+            time.sleep(self.delay)
+            if self.fail_first and n == 1:
+                raise httpx.RemoteProtocolError("<ConnectionTerminated error_code:9>")
+            return SimpleNamespace(data=[])
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_db_calls_from_two_threads_never_overlap():
+    import threading
+
+    from clipvella_worker.db import Db
+
+    client = ChainClient()
+    db = Db(None, client=client)
+    threads = [threading.Thread(target=lambda: [db.beat("w", {}) for _ in range(5)]),
+               threading.Thread(target=lambda: [db.progress("j", 10, "x") for _ in range(5)])]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert client.calls == 10 and client.max_active == 1
+
+
+def test_db_retries_a_safe_call_after_the_connection_drops():
+    from clipvella_worker.db import Db
+
+    client = ChainClient(delay=0, fail_first=True)
+    Db(None, client=client).update("jobs", "j1", {"stage": "x"})
+    assert client.calls == 2
+
+
+def test_progress_report_survives_a_dropped_connection():
+    import httpx
+
+    from clipvella_worker.loop import LivePulse
+
+    class FlakyDb:
+        def progress(self, *a):
+            raise httpx.RemoteProtocolError("<ConnectionTerminated error_code:9>")
+
+        def beat(self, *a):
+            raise httpx.ConnectError("offline")
+
+    pulse = LivePulse(FlakyDb(), "w", {}, "j")
+    pulse.report(40, "Downloading audio")  # must not raise: progress is best-effort
+    assert (pulse.pct, pulse.stage) == (40, "Downloading audio")
+
+
+def test_progress_report_still_stops_on_cancel():
+    import pytest
+
+    from clipvella_worker.db import JobCanceled
+    from clipvella_worker.loop import LivePulse
+
+    class CanceledDb:
+        def progress(self, *a):
+            raise JobCanceled("Canceled by the user")
+
+        def beat(self, *a):
+            pass
+
+    with pytest.raises(JobCanceled):
+        LivePulse(CanceledDb(), "w", {}, "j").report(40, "x")

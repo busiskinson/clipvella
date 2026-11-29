@@ -9,11 +9,12 @@
 import { adminClient, callerId, corsHeaders, json } from "../_shared/http.ts";
 import { parseVideoLink } from "../_shared/platforms.ts";
 
-type JobType = "analyze_and_clip" | "render_clip" | "transcribe" | "render_export" | "import_url";
+type JobType = "analyze_and_clip" | "render_clip" | "transcribe" | "render_export" | "import_url" | "check_link" | "clip_link";
 type Fail = { ok: false; code: "forbidden" | "invalid" | "storage_full" | "unauthorized" | "server"; message: string };
 
 const ASPECTS = ["9:16", "1:1", "4:5", "16:9"];
-const LENGTHS = ["auto", "15-30", "30-60", "60-90"];
+const LENGTHS = ["auto", "30", "60", "90"];
+const LEGACY_LENGTH: Record<string, string> = { "15-30": "30", "30-60": "60", "60-90": "90" };
 const STORAGE_LIMIT = Number(Deno.env.get("STORAGE_LIMIT_BYTES") ?? 1024 * 1024 * 1024);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,29 +22,49 @@ const bad = (message: string): Fail => ({ ok: false, code: "invalid", message })
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 const lang = (v: unknown) => v === null || v === undefined || (typeof v === "string" && /^[a-z]{2}(-[A-Z]{2})?$|^auto$/.test(v));
 
+/** Shared clip settings rules (count, length, aspect, captions) for analyze_and_clip and clip_link. */
+function validateClipSettings(input: Record<string, unknown>): { ok: true; settings: Record<string, unknown> } | Fail {
+  const count = Number(input.count);
+  const length = LEGACY_LENGTH[String(input.length)] ?? String(input.length);
+  if (!Number.isInteger(count) || count < 1 || count > 20) return bad("count must be between 1 and 20.");
+  if (!LENGTHS.includes(length)) return bad("length must be auto, 30, 60 or 90.");
+  if (!ASPECTS.includes(String(input.aspect))) return bad("aspect must be 9:16, 1:1, 4:5 or 16:9.");
+  if (!lang(input.language)) return bad("language must be a language code or auto.");
+  return {
+    ok: true,
+    settings: {
+      count,
+      length,
+      aspect: input.aspect,
+      subtitles: Boolean(input.subtitles),
+      language: input.language === "auto" ? null : (input.language ?? null),
+      caption_style: typeof input.caption_style === "object" ? input.caption_style : null,
+    },
+  };
+}
+
 /** Returns a normalised input or a validation failure. */
 function validate(type: JobType, input: Record<string, unknown>): { ok: true; input: Record<string, unknown> } | Fail {
   switch (type) {
     case "analyze_and_clip": {
-      const count = Number(input.count);
       if (!isUuid(input.project_id) || !isUuid(input.asset_id)) return bad("project_id and asset_id are required.");
-      if (!Number.isInteger(count) || count < 1 || count > 12) return bad("count must be between 1 and 12.");
-      if (!LENGTHS.includes(String(input.length))) return bad("length must be auto, 15-30, 30-60 or 60-90.");
-      if (!ASPECTS.includes(String(input.aspect))) return bad("aspect must be 9:16, 1:1, 4:5 or 16:9.");
-      if (!lang(input.language)) return bad("language must be a language code or auto.");
-      return {
-        ok: true,
-        input: {
-          project_id: input.project_id,
-          asset_id: input.asset_id,
-          count,
-          length: input.length,
-          aspect: input.aspect,
-          subtitles: Boolean(input.subtitles),
-          language: input.language === "auto" ? null : (input.language ?? null),
-          caption_style: typeof input.caption_style === "object" ? input.caption_style : null,
-        },
-      };
+      const s = validateClipSettings(input);
+      if (!s.ok) return s;
+      return { ok: true, input: { project_id: input.project_id, asset_id: input.asset_id, ...s.settings } };
+    }
+    case "check_link": {
+      const link = parseVideoLink(String(input.url ?? ""));
+      if (!link.ok) return bad(link.message);
+      return { ok: true, input: { url: link.url, platform: link.platform } };
+    }
+    case "clip_link": {
+      if (!isUuid(input.project_id)) return bad("project_id is required.");
+      if (input.rights_confirmed !== true) return bad("Confirm that you own this video or have permission to use it.");
+      const link = parseVideoLink(String(input.url ?? ""));
+      if (!link.ok) return bad(link.message);
+      const s = validateClipSettings(input);
+      if (!s.ok) return s;
+      return { ok: true, input: { project_id: input.project_id, url: link.url, platform: link.platform, rights_confirmed: true, ...s.settings } };
     }
     case "render_clip": {
       if (!isUuid(input.clip_id)) return bad("clip_id is required.");
@@ -117,11 +138,11 @@ async function handle(req: Request): Promise<Response> {
     if (a.status !== "ready") return json(bad("That video hasn't finished uploading."), 400);
   }
 
-  // ---- storage guard ----
+  // ---- storage guard (a link check stores nothing) ----
   const { data: sizes, error: sErr } = await db.from("media_assets").select("size_bytes").eq("owner_id", uid);
   if (sErr) return json({ ok: false, code: "server", message: sErr.message } satisfies Fail, 500);
   const used = (sizes ?? []).reduce((n: number, r: { size_bytes: number }) => n + Number(r.size_bytes), 0);
-  if (used > STORAGE_LIMIT * 0.95) {
+  if (body.type !== "check_link" && used > STORAGE_LIMIT * 0.95) {
     return json(
       { ok: false, code: "storage_full", message: "Storage is over 95% full. Delete some projects or media before processing more videos." } satisfies Fail,
       409,
@@ -146,7 +167,7 @@ async function handle(req: Request): Promise<Response> {
     .single();
   if (error) return json({ ok: false, code: "server", message: error.message } satisfies Fail, 500);
   // only long analyses mark the project busy; the worker settles it back on success, failure or cancel
-  if (projectId && (body.type === "analyze_and_clip" || body.type === "transcribe" || body.type === "import_url")) {
+  if (projectId && (body.type === "analyze_and_clip" || body.type === "transcribe" || body.type === "import_url" || body.type === "clip_link")) {
     await db.from("projects").update({ status: "processing" }).eq("id", projectId);
   }
   return json({ ok: true, job });

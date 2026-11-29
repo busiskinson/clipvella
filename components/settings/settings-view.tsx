@@ -132,9 +132,9 @@ export function SettingsView() {
                 <SelectTrigger id="def-len" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="auto">Auto</SelectItem>
-                  <SelectItem value="15-30">15–30s</SelectItem>
-                  <SelectItem value="30-60">30–60s</SelectItem>
-                  <SelectItem value="60-90">60–90s</SelectItem>
+                  <SelectItem value="30">~30s</SelectItem>
+                  <SelectItem value="60">~60s</SelectItem>
+                  <SelectItem value="90">~90s</SelectItem>
                 </SelectContent>
               </Select>
             </div>

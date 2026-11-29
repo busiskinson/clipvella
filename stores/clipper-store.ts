@@ -3,7 +3,9 @@
 import { create } from "zustand";
 import type { AspectRatio } from "@/lib/types";
 
-export type ClipLength = "auto" | "15-30" | "30-60" | "60-90";
+import type { ClipLength } from "@/lib/clip-length";
+
+export type { ClipLength };
 export type TrackingMode = "auto" | "active-speaker" | "multi";
 
 /** Clipper settings only — all processing state lives in the jobs/clips tables. */
@@ -25,7 +27,7 @@ interface ClipperState {
 }
 
 export const useClipperStore = create<ClipperState>()((set) => ({
-  clipLength: "30-60",
+  clipLength: "60",
   aspect: "9:16",
   clipCount: 6,
   tracking: true,

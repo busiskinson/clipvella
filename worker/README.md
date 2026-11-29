@@ -36,12 +36,24 @@ uv run python -m clipvella_worker           # process jobs until you press Ctrl+
 The app shows "Waiting for the worker" on queued jobs while it isn't running; jobs start as soon as it is.
 Jobs whose worker stops mid-way are retried (up to 3 attempts) after 10 minutes.
 
-## Link import (Clipper → Paste link)
+## Paste a link, get clips (Clipper → Paste link)
 
-The worker downloads a TikTok, YouTube or Facebook video with yt-dlp after you confirm you own it or have permission.
-Only public videos are imported: private, login-only, paid, live and DRM-protected videos are refused, as are videos
-longer than `WORKER_MAX_IMPORT_MINUTES` (default 10). Files are re-encoded to ≤720p to fit the 50 MB storage limit.
-No browser cookies or accounts are used. Platforms change often; if imports start failing, update yt-dlp:
+Paste a TikTok, YouTube or Facebook link (finished livestreams included). The worker first checks it in a few seconds
+(`check_link`: length, live status, availability — no download). After you confirm you own the video or have
+permission, **Get clips** runs one `clip_link` job:
+
+- **Up to 10 minutes:** the whole video is downloaded (≤720p, fitted to the 50 MB storage limit), saved as the
+  project's source and clipped like an upload.
+- **Longer (up to `WORKER_MAX_IMPORT_MINUTES`, default 180):** audio first. Only the audio is downloaded and stored
+  (`projects/{id}/audio/…ogg`, ~11 MB per hour), Whisper transcribes it, Gemini picks moments in 30-minute windows,
+  then only those few sections are downloaded and rendered. The full video is never stored. Re-trimming a clip
+  downloads just that part again; Regenerate reuses the saved transcript.
+
+Groq's free plan transcribes about 2 h of audio per hour. When it says "slow down", the job waits (the Clipper shows
+"resumes around HH:MM") for up to 90 minutes in total. A worker restart resumes the job instead of starting over.
+
+Refused: private, login-only, paid, live (still streaming) and DRM-protected videos, playlists, and videos over the
+length limit. No browser cookies or accounts are used. Platforms change often; if imports start failing, update yt-dlp:
 `uv lock --upgrade-package yt-dlp`.
 
 ## Tests

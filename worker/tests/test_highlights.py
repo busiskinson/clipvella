@@ -54,3 +54,45 @@ def test_sorted_by_score_and_limited_to_count():
 def test_non_finite_times_are_dropped():
     out = run([RawMoment(float("nan"), 30.0, score=99), RawMoment(10.2, float("inf"), score=98), RawMoment(31.0, 50.0, title="ok", score=10)])
     assert [m.title for m in out] == ["ok"]
+
+
+def test_windowed_asks_each_window_and_keeps_best():
+    from clipvella_worker.ai.base import RawMoment, Segment, Transcript, Word
+    from clipvella_worker.highlights import find_moments_windowed
+
+    segs = [Segment(f"line {i}", i * 60.0, i * 60.0 + 50.0) for i in range(90)]  # 5400 s
+    words = [Word(f"w{i}", s.start, s.end) for i, s in enumerate(segs)]
+    t = Transcript(words=words, segments=segs, language="en")
+    calls = []
+
+    class Model:
+        def find_moments(self, transcript, scenes, duration, count, min_len, max_len):
+            first, last = transcript.segments[0].start, transcript.segments[-1].start
+            idx = len(calls)
+            calls.append((first, last, count))
+            base = idx * 1800.0
+            return [RawMoment(base + 100.0, base + 130.0, title=f"m{idx}", score=idx * 10)]
+
+    out = find_moments_windowed(Model(), t, 5400.0, [], 2, 25.0, 35.0)
+    assert len(calls) == 3
+    assert [(0.0 <= a and b < 1800.0) for a, b, _ in calls[:1]] == [True]
+    assert 1800.0 <= calls[1][0] and calls[1][1] < 3600.0
+    assert 3600.0 <= calls[2][0] and calls[2][1] < 5400.0
+    assert [m.title for m in out] == ["m2", "m1"]
+    assert out[0].end <= out[1].start or out[1].end <= out[0].start
+
+
+def test_windowed_short_transcript_is_one_call():
+    from clipvella_worker.ai.base import RawMoment, Segment, Transcript, Word
+    from clipvella_worker.highlights import find_moments_windowed
+
+    t = Transcript(words=[Word("hi", 1.0, 2.0)], segments=[Segment("hi", 1.0, 40.0)], language="en")
+    n = []
+
+    class Model:
+        def find_moments(self, transcript, scenes, duration, count, min_len, max_len):
+            n.append(count)
+            return [RawMoment(1.0, 30.0, title="a", score=50)]
+
+    out = find_moments_windowed(Model(), t, 600.0, [], 3, 15.0, 60.0)
+    assert n == [3] and len(out) == 1

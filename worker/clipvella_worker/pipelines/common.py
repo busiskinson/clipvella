@@ -42,6 +42,28 @@ def ensure_fits(path: Path) -> None:
         raise RuntimeError(f"The rendered file is {size_mb:.1f} MB, larger than the {limit:g} MB storage limit. Try 720p or a shorter clip.")
 
 
+STORAGE_FULL_MESSAGE = "Storage is full — delete old projects to save more clips"
+
+
+class StorageFull(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(STORAGE_FULL_MESSAGE)
+
+
+def storage_limit_bytes() -> int:
+    """Same rule as the create-job Edge Function (STORAGE_LIMIT_BYTES, 1 GiB on the free plan)."""
+    try:
+        return int(os.environ.get("STORAGE_LIMIT_BYTES", str(1024 * 1024 * 1024)))
+    except ValueError:
+        return 1024 * 1024 * 1024
+
+
+def ensure_space(deps: "Deps", owner_id: str, incoming_bytes: int) -> None:
+    """Raises StorageFull when saving incoming_bytes more would go over the owner's storage limit."""
+    if deps.db.owner_storage_bytes(owner_id) + incoming_bytes > storage_limit_bytes():
+        raise StorageFull()
+
+
 SPEECH_MARGIN = 0.3
 
 
