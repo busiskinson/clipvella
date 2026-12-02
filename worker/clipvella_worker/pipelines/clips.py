@@ -29,9 +29,11 @@ def length_range(value: str | None) -> tuple[float, float]:
 
 
 def _render_one(
-    deps: Deps, ctx: JobContext, clip: dict, src: Path, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None, src_offset: float = 0.0
+    deps: Deps, ctx: JobContext, clip: dict, src: Path | str, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None, src_offset: float = 0.0,
+    audio: str | None = None, headers: str | None = None, fps: int | None = None,
 ) -> None:
-    """Renders one clip. `src` starts at `src_offset` seconds of the original video (a downloaded section)."""
+    """Renders one clip. `src` starts at `src_offset` seconds of the original video (a downloaded section), or is a
+    stream URL read directly (with a separate `audio` stream URL) so the clip is encoded only once."""
     owner, project_id, clip_id = clip["owner_id"], clip["project_id"], clip["id"]
     deps.db.update("clips", clip_id, {"status": "rendering", "error": None})
     out = ctx.workdir / f"{clip_id}.mp4"
@@ -43,7 +45,7 @@ def _render_one(
         subs = subs_dir / "subs.ass"
         in_range = [x for x in words if clip["start_s"] <= x.start < clip["end_s"]]
         subs.write_text(to_ass(in_range, style, w, h, offset=clip["start_s"]), encoding="utf-8")
-    ffmpeg.cut_clip(src, out, clip["start_s"] - src_offset, clip["end_s"] - src_offset, aspect, info, subs, max_mb=max_upload_mb())
+    ffmpeg.cut_clip(src, out, clip["start_s"] - src_offset, clip["end_s"] - src_offset, aspect, info, subs, max_mb=max_upload_mb(), audio=audio, headers=headers, fps=fps)
     thumb = ffmpeg.thumbnail(out, ctx.workdir / f"{clip_id}.jpg", min(1.0, (clip["end_s"] - clip["start_s"]) / 2))
     probe = ffmpeg.probe(out)
 

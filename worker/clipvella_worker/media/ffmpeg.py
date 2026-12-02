@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 OUTPUT_SIZE = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
@@ -101,27 +102,81 @@ def video_kbps_cap(duration: float, max_mb: float | None, audio_kbps: int = AUDI
     return max(300, video)
 
 
-def cut_clip_args(src: Path, dst: Path, start: float, end: float, aspect: str, src_w: int, src_h: int, subtitles: Path | None = None, max_mb: float | None = None) -> list[str]:
+QSV_KBPS = 4000  # Intel Quick Sync target for a 1080p short (~30 MB a minute; it has no CRF; the size cap still applies)
+
+
+@lru_cache(maxsize=1)
+def h264_encoder() -> str:
+    """Intel Quick Sync ("h264_qsv") when this PC's GPU can encode H.264 (3-4x faster than libx264 on a weak CPU),
+    else libx264. CLIPVELLA_ENCODER=libx264 forces software encoding."""
+    forced = os.environ.get("CLIPVELLA_ENCODER", "").strip()
+    if forced:
+        return forced
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=0.5",
+             "-c:v", "h264_qsv", "-f", "null", "-"],
+            capture_output=True, timeout=30,
+        )
+        return "h264_qsv" if proc.returncode == 0 else "libx264"
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        return "libx264"
+
+
+def video_codec_args(encoder: str, cap: int | None) -> list[str]:
+    if encoder == "h264_qsv":
+        target = min(cap, QSV_KBPS) if cap else QSV_KBPS
+        peak = cap or QSV_KBPS * 2
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", f"{target}k", "-maxrate", f"{peak}k", "-bufsize", f"{peak * 2}k"]
+    rate = ["-maxrate", f"{cap}k", "-bufsize", f"{cap * 2}k"] if cap else []
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *rate, "-pix_fmt", "yuv420p"]
+
+
+def cut_clip_args(
+    src: Path | str, dst: Path, start: float, end: float, aspect: str, src_w: int, src_h: int, subtitles: Path | None = None, max_mb: float | None = None,
+    audio: str | None = None, headers: str | None = None, fps: int | None = None, encoder: str = "libx264",
+) -> list[str]:
+    """One encode. `src` may be a stream URL; `audio` is a separate audio stream URL (DASH/HLS), both seeked to `start`."""
     vf = crop_filter(aspect, src_w, src_h) + ",setsar=1"
+    if fps:
+        vf = f"fps='min({fps},source_fps)'," + vf
     if subtitles is not None:
         # referenced by bare file name; run() is called with cwd=subtitles.parent (avoids Windows path escaping)
         vf += f",subtitles={subtitles.name}"
     cap = video_kbps_cap(end - start, max_mb)
-    rate = ["-maxrate", f"{cap}k", "-bufsize", f"{cap * 2}k"] if cap else []
+    head = ["-headers", headers] if headers else []
+    inputs = [*head, "-ss", f"{start:.3f}", "-i", str(src)]
+    maps: list[str] = []
+    if audio:
+        inputs += [*head, "-ss", f"{start:.3f}", "-i", audio]
+        maps = ["-map", "0:v:0", "-map", "1:a:0"]
     return [
         ffmpeg_bin() if shutil.which("ffmpeg") else "ffmpeg",
-        "-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{max(0.1, end - start):.3f}",
+        "-y", *inputs, "-t", f"{max(0.1, end - start):.3f}", *maps,
         "-vf", vf,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *rate, "-pix_fmt", "yuv420p",
+        *video_codec_args(encoder, cap),
         "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-movflags", "+faststart",
         str(dst),
     ]
 
 
-def cut_clip(src: Path, dst: Path, start: float, end: float, aspect: str, info: MediaInfo, subtitles: Path | None = None, max_mb: float | None = None) -> Path:
-    args = cut_clip_args(src.resolve(), dst.resolve(), start, end, aspect, info.width, info.height, subtitles, max_mb)
+def cut_clip(
+    src: Path | str, dst: Path, start: float, end: float, aspect: str, info: MediaInfo, subtitles: Path | None = None, max_mb: float | None = None,
+    audio: str | None = None, headers: str | None = None, fps: int | None = None,
+) -> Path:
+    src = src.resolve() if isinstance(src, Path) else src
+    encoder = h264_encoder()
+    args = cut_clip_args(src, dst.resolve(), start, end, aspect, info.width, info.height, subtitles, max_mb, audio, headers, fps, encoder)
     args[0] = ffmpeg_bin()
-    run(args, cwd=subtitles.parent if subtitles else None)
+    try:
+        run(args, cwd=subtitles.parent if subtitles else None)
+    except RuntimeError:
+        if encoder == "libx264":
+            raise
+        # the GPU encoder can fail on odd inputs: retry this clip in software
+        args = cut_clip_args(src, dst.resolve(), start, end, aspect, info.width, info.height, subtitles, max_mb, audio, headers, fps)
+        args[0] = ffmpeg_bin()
+        run(args, cwd=subtitles.parent if subtitles else None)
     return dst
 
 
@@ -131,6 +186,27 @@ def extract_audio(src: Path, dst_ogg: Path, dst_wav: Path | None = None) -> Path
     if dst_wav is not None:
         run([ffmpeg_bin(), "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", str(dst_wav)])
     return dst_ogg
+
+
+def store_audio(src: Path, dst_ogg: Path, max_kbps: float = 100.0) -> Path:
+    """Opus audio straight into Ogg without re-encoding (seconds instead of many minutes on a slow PC).
+
+    Re-encodes to 24 kbps mono only when the source isn't Opus or is too big for the transcription upload limit.
+    """
+    try:
+        run([ffmpeg_bin(), "-y", "-i", str(src), "-vn", "-map", "0:a:0", "-c:a", "copy", str(dst_ogg)])
+        seconds = audio_duration(dst_ogg)
+        if seconds > 0 and dst_ogg.stat().st_size * 8 / 1000 / seconds <= max_kbps:
+            return dst_ogg
+    except RuntimeError:
+        pass
+    return extract_audio(src, dst_ogg)
+
+
+def to_wav(src: Path, dst_wav: Path) -> Path:
+    """16 kHz mono WAV (speech detection reads this)."""
+    run([ffmpeg_bin(), "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", str(dst_wav)])
+    return dst_wav
 
 
 def split_audio(src: Path, duration: float, chunk: float, overlap: float, outdir: Path) -> list[tuple[float, Path]]:

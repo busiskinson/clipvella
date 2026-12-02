@@ -161,7 +161,8 @@ def test_long_link_audio_first(tmp_path, test_video):
     assert not p.get("source_asset_id")
     assert p["status"] == "ready" and p["name"] == "Weekly stream"
     assert p["link"]["duration"] == 3600 and p["link"]["thumbnail"] == "https://i.ytimg.com/t.jpg" and p["link"]["url"] == URL
-    assert deps.fetcher.calls["sections"] == [(998.0, 1032.0), (1998.0, 2032.0)]
+    # clip starts snap to where speech starts (Whisper segments at 1000.5 and 2000.5)
+    assert deps.fetcher.calls["sections"] == [(998.5, 1032.0), (1998.5, 2032.0)]
     assert deps.fetcher.calls["download"] == 0
     clips = list(db.tables["clips"].values())
     assert len(clips) == 2 and all(c["status"] == "ready" and c["source_asset_id"] == audio["id"] for c in clips)
@@ -364,3 +365,68 @@ def test_retrim_refuses_links_outside_supported_platforms(tmp_path):
     with pytest.raises(RuntimeError, match="TikTok, YouTube and Facebook"):
         clips.run_render_clip(job, ctx, deps)
     assert deps.fetcher.calls["sections"] == []
+
+
+# ---------------- speed: copy audio, single-pass clips from the stream ----------------
+
+
+def test_cut_clip_args_reads_two_streams_with_headers_and_caps_fps():
+    from clipvella_worker.media.ffmpeg import cut_clip_args
+
+    args = cut_clip_args("https://v/x.m3u8", Path("o.mp4"), 100.0, 130.0, "9:16", 1920, 1080,
+                         audio="https://a/x.m3u8", headers="User-Agent: X\r\n", fps=30)
+    i = args.index("-i")
+    assert args[i - 2: i + 2] == ["-ss", "100.000", "-i", "https://v/x.m3u8"]
+    assert args.count("-headers") == 2 and args.count("-ss") == 2
+    assert args[args.index("-map") + 1] == "0:v:0" and "1:a:0" in args
+    assert args[args.index("-t") + 1] == "30.000"
+    assert args[args.index("-vf") + 1].startswith("fps='min(30,source_fps)',")
+
+
+def test_stream_from_info_picks_video_and_audio_urls():
+    info = {"requested_formats": [
+        {"url": "https://v", "vcodec": "avc1", "acodec": "none", "width": 1920, "height": 1080, "http_headers": {"User-Agent": "UA"}},
+        {"url": "https://a", "vcodec": None, "acodec": None},  # HLS audio: codec not named
+    ]}
+    s = fetch.stream_from_info(info)
+    assert (s["video"], s["audio"], s["width"], s["height"]) == ("https://v", "https://a", 1920, 1080)
+    assert s["headers"] == "User-Agent: UA\r\n"
+    with pytest.raises(FetchError):
+        fetch.stream_from_info({"url": "https://x", "vcodec": "avc1"})
+
+
+@needs_ffmpeg
+def test_store_audio_copies_opus_and_reencodes_other_codecs(tmp_path, test_video):
+    from clipvella_worker.media import ffmpeg
+
+    opus = ffmpeg.extract_audio(test_video, tmp_path / "in.ogg")
+    out = ffmpeg.store_audio(opus, tmp_path / "copy.ogg")
+    assert out.stat().st_size == pytest.approx(opus.stat().st_size, rel=0.05)
+    other = ffmpeg.store_audio(test_video, tmp_path / "other.ogg")  # AAC can't go into Ogg as-is
+    assert ffmpeg.audio_duration(other) > 0
+
+
+class StreamFetcher(FakeLinkFetcher):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.streams = 0
+
+    def stream(self, url, max_height=1080):
+        from clipvella_worker.media import ffmpeg
+
+        self.streams += 1
+        info = ffmpeg.probe(self.video)
+        return {"video": str(self.video), "audio": str(self.video), "headers": None, "width": info.width, "height": info.height}
+
+
+@needs_ffmpeg
+def test_long_link_renders_clips_straight_from_the_stream(tmp_path, test_video):
+    moments = [RawMoment(1.0, 4.0, title="A", score=90), RawMoment(2.0, 5.0, title="B", score=80)]
+    db, deps, job, ctx, project = link_setup(tmp_path, test_video, 3600, moments=moments)
+    deps.fetcher = StreamFetcher(deps.fetcher.info, test_video)
+    out = clip_link.run(job, ctx, deps)
+    assert out["clips"] >= 1 and deps.fetcher.streams == 1
+    assert deps.fetcher.calls["sections"] == []
+    ready = [c for c in db.tables["clips"].values() if c["status"] == "ready"]
+    asset = db.one("media_assets", ready[0]["output_asset_id"])
+    assert (asset["width"], asset["height"]) == (1080, 1920)

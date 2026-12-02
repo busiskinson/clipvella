@@ -32,7 +32,35 @@ def _base_options() -> dict[str, Any]:
 
 def audio_options(workdir: Path) -> dict[str, Any]:
     """Audio only: a long stream's audio is tens of MB instead of gigabytes of video."""
-    return {**_base_options(), "format": "bestaudio/best", "outtmpl": str(workdir / "audio.%(ext)s")}
+    # ~50-70 kbps Opus is plenty for speech and can be stored and sent to Whisper without re-encoding
+    fmt = "bestaudio[acodec=opus][abr<=80]/bestaudio[abr<=80]/bestaudio/best"
+    return {**_base_options(), "format": fmt, "outtmpl": str(workdir / "audio.%(ext)s")}
+
+
+def stream_format(h: int = 1080) -> str:
+    # HLS first: it seeks straight to the right segment, while plain DASH reads everything before the cut
+    # (over 10 minutes per clip an hour into a long stream). Falls back to the usual formats elsewhere.
+    return (
+        f"bv*[height<={h}][vcodec^=avc1][protocol^=m3u8]+ba[protocol^=m3u8]/"
+        f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]/b"
+    )
+
+
+def _headers(fmt: dict[str, Any]) -> str | None:
+    h = fmt.get("http_headers") or {}
+    return "".join(f"{k}: {v}\r\n" for k, v in h.items()) or None
+
+
+def stream_from_info(info: dict[str, Any]) -> dict[str, Any]:
+    """The direct video (and separate audio) URLs yt-dlp picked, for FFmpeg to read just the needed seconds."""
+    parts = info.get("requested_formats") or [info]
+    video = next((f for f in parts if f.get("vcodec") not in (None, "none")), parts[0])
+    # the other part is the audio (HLS audio formats often don't name their codec)
+    audio = next((f for f in parts if f is not video and f.get("vcodec") in (None, "none")), None)
+    if not video.get("url") or not video.get("width") or not video.get("height"):
+        raise FetchError("No direct stream for this video.")
+    return {"video": video["url"], "audio": audio["url"] if audio else None, "headers": _headers(video),
+            "width": int(video["width"]), "height": int(video["height"])}
 
 
 def section_options(start: float, end: float, workdir: Path, max_height: int = 1080) -> dict[str, Any]:
@@ -40,15 +68,9 @@ def section_options(start: float, end: float, workdir: Path, max_height: int = 1
     import yt_dlp.utils
 
     start = max(0.0, float(start))
-    h = max_height
     return {
         **_base_options(),
-        # HLS first: it seeks straight to the right segment, while plain DASH reads everything before the cut
-        # (over 10 minutes per clip an hour into a long stream). Falls back to the usual formats elsewhere.
-        "format": (
-            f"bv*[height<={h}][vcodec^=avc1][protocol^=m3u8]+ba[protocol^=m3u8]/"
-            f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]/b"
-        ),
+        "format": stream_format(max_height),
         "merge_output_format": "mp4",
         "download_ranges": yt_dlp.utils.download_range_func(None, [(start, float(end))]),
         "force_keyframes_at_cuts": True,
@@ -121,6 +143,16 @@ class YtDlpFetcher:
                 progress(min(1.0, d.get("downloaded_bytes", 0) / total))
 
         return _run(url, {**audio_options(workdir), "progress_hooks": [hook]}, workdir, "audio.*")
+
+    def stream(self, url: str, max_height: int = 1080) -> dict[str, Any]:
+        """Direct stream URLs (they expire after a few hours, so fetch them once per job)."""
+        import yt_dlp
+
+        try:
+            with yt_dlp.YoutubeDL({**_base_options(), "format": stream_format(max_height)}) as ydl:
+                return stream_from_info(ydl.extract_info(url, download=False) or {})
+        except yt_dlp.utils.DownloadError as e:
+            raise FetchError(str(e)) from e
 
     def download_section(self, url: str, start: float, end: float, workdir: Path, max_height: int = 1080) -> Path:
         return _run(url, section_options(start, end, workdir, max_height), workdir, f"section-{int(max(0.0, start) * 1000)}.*")

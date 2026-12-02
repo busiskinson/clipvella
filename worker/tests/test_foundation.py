@@ -327,3 +327,23 @@ def test_progress_report_still_stops_on_cancel():
 
     with pytest.raises(JobCanceled):
         LivePulse(CanceledDb(), "w", {}, "j").report(40, "x")
+
+
+def test_qsv_encoder_args_use_bitrate_and_respect_the_size_cap():
+    from clipvella_worker.media.ffmpeg import video_codec_args
+
+    a = video_codec_args("h264_qsv", None)
+    assert a[:2] == ["-c:v", "h264_qsv"] and a[a.index("-b:v") + 1] == "4000k"
+    capped = video_codec_args("h264_qsv", 3000)
+    assert capped[capped.index("-b:v") + 1] == "3000k" and capped[capped.index("-maxrate") + 1] == "3000k"
+    sw = cut_clip_args(Path("s.mp4"), Path("o.mp4"), 0, 5, "9:16", 1920, 1080)
+    assert sw[sw.index("-c:v") + 1] == "libx264"
+
+
+def test_encoder_can_be_forced(monkeypatch):
+    from clipvella_worker.media import ffmpeg
+
+    ffmpeg.h264_encoder.cache_clear()
+    monkeypatch.setenv("CLIPVELLA_ENCODER", "libx264")
+    assert ffmpeg.h264_encoder() == "libx264"
+    ffmpeg.h264_encoder.cache_clear()
