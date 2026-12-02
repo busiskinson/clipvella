@@ -40,12 +40,20 @@ def section_options(start: float, end: float, workdir: Path, max_height: int = 1
     import yt_dlp.utils
 
     start = max(0.0, float(start))
+    h = max_height
     return {
         **_base_options(),
-        "format": f"bv*[height<={max_height}][vcodec^=avc1]+ba[ext=m4a]/b[height<={max_height}][ext=mp4]/bv*[height<={max_height}]+ba/b[height<={max_height}]/b",
+        # HLS first: it seeks straight to the right segment, while plain DASH reads everything before the cut
+        # (over 10 minutes per clip an hour into a long stream). Falls back to the usual formats elsewhere.
+        "format": (
+            f"bv*[height<={h}][vcodec^=avc1][protocol^=m3u8]+ba[protocol^=m3u8]/"
+            f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]/b"
+        ),
         "merge_output_format": "mp4",
         "download_ranges": yt_dlp.utils.download_range_func(None, [(start, float(end))]),
         "force_keyframes_at_cuts": True,
+        # the exact cut needs a re-encode; it's an intermediate file, so favour speed (the clip render encodes again)
+        "external_downloader_args": {"ffmpeg_o": ["-preset", "ultrafast", "-crf", "18"]},
         "outtmpl": str(workdir / f"section-{int(start * 1000)}.%(ext)s"),
     }
 

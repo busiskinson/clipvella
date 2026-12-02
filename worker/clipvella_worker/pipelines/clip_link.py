@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,6 +31,7 @@ log = logging.getLogger("clipvella.clip_link")
 SHORT_LIMIT_S = 600.0
 FULL_FALLBACK_LIMIT_S = 1800.0
 SECTION_PAD_S = 2.0
+PARALLEL_DOWNLOADS = 2
 
 # Groq reports the detected language by name; the app asks by code.
 LANGUAGE_NAMES = {
@@ -113,12 +115,18 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
     aspect, style = settings["aspect"], settings.get("caption_style")
     full: dict[str, Path] = {}
 
+    def span(clip: dict) -> tuple[float, float]:
+        return max(0.0, float(clip["start_s"]) - SECTION_PAD_S), min(duration, float(clip["end_s"]) + SECTION_PAD_S)
+
+    # download sections ahead (they are network-bound) while earlier clips render
+    pool = ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS, thread_name_prefix="section")
+    sections: dict[str, Future] = {c["id"]: pool.submit(deps.fetcher.download_section, url, *span(c), work) for c in todo}
+
     def render(clip: dict, i: int) -> None:
         ctx.report(60 + int(35 * i / max(1, len(todo))), f"Downloading clip {i + 1} of {len(todo)}")
-        start = max(0.0, float(clip["start_s"]) - SECTION_PAD_S)
-        end = min(duration, float(clip["end_s"]) + SECTION_PAD_S)
+        start, _end = span(clip)
         try:
-            src, offset = deps.fetcher.download_section(url, start, end, work), start
+            src, offset = sections[clip["id"]].result(), start
         except FetchError as e:
             if duration > FULL_FALLBACK_LIMIT_S:
                 raise RuntimeError(plain_error(str(e))) from e
@@ -133,8 +141,11 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
             if src != full.get("path"):
                 src.unlink(missing_ok=True)
 
-    if todo:
-        render_clips(deps, ctx, todo, render, (60, 95), already_ready=already_ready)
+    try:
+        if todo:
+            render_clips(deps, ctx, todo, render, (60, 95), already_ready=already_ready)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     clips = deps.db.select("clips", project_id=project_id)
     ready = sum(1 for c in clips if c.get("status") == "ready")
     title = str(info.get("title") or "").strip()[:200] or "Imported video"

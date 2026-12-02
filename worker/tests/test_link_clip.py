@@ -21,6 +21,10 @@ def test_section_options_clamp_start_and_cap_height(tmp_path):
     assert [(r["start_time"], r["end_time"]) for r in _ranges(opts)] == [(0.0, 33.0)]
     assert "height<=1080" in opts["format"]
     assert opts["force_keyframes_at_cuts"] is True
+    # HLS first (seeks straight to the cut), with a plain-format fallback
+    assert opts["format"].startswith("bv*[height<=1080][vcodec^=avc1][protocol^=m3u8]+ba[protocol^=m3u8]/")
+    assert "+ba[ext=m4a]/" in opts["format"]
+    assert opts["external_downloader_args"]["ffmpeg_o"][:2] == ["-preset", "ultrafast"]
 
 
 def test_audio_options_audio_only(tmp_path):

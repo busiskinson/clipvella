@@ -1,15 +1,13 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ExternalLink, FileVideo, FolderOpen, Link2, Loader2, Replace, UploadCloud } from "lucide-react";
+import { ExternalLink, FileVideo, Link2, Loader2, Replace, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LinkImport } from "./link-import";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CardHeader, GlassCard } from "@/components/common/page";
 import { MAX_UPLOAD_MB, validateVideo } from "@/lib/upload";
 import type { AssetRow, ProjectRow } from "@/lib/data/projects";
-import type { Project } from "@/lib/types";
 import { PLATFORM_LABEL, type ResolvedMedia } from "@/lib/platforms";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -18,22 +16,20 @@ export function SourcePanel({
   project,
   asset,
   videoUrl,
-  candidates,
   uploadPct,
   onFile,
-  onPick,
-  onLink,
+  onLinkReady,
+  onLinkSubmit,
   importing,
   linkSource,
 }: {
   project: ProjectRow | null;
   asset: AssetRow | null;
   videoUrl: string | null;
-  candidates: Project[];
   uploadPct: number | null;
   onFile: (file: File) => void;
-  onPick: (projectId: string) => void;
-  onLink: (url: string, meta: ResolvedMedia | null) => Promise<void>;
+  onLinkReady: (link: { url: string; meta: ResolvedMedia | null } | null) => void;
+  onLinkSubmit: () => void;
   importing: boolean;
   /** the project's clips come from a pasted link (clip_link), so its source is the link itself */
   linkSource: boolean;
@@ -113,8 +109,7 @@ export function SourcePanel({
   );
 
   const picker = (
-    <div className="grid gap-4">
-      <Tabs value={mode} onValueChange={(v) => setMode(v as "file" | "link")} className="gap-4">
+    <Tabs value={mode} onValueChange={(v) => setMode(v as "file" | "link")} className="gap-4">
         <TabsList className="grid h-10 w-full grid-cols-2 bg-black/25 p-1 sm:w-80">
           <TabsTrigger value="file" disabled={importing}>
             <UploadCloud aria-hidden /> Upload file
@@ -125,35 +120,14 @@ export function SourcePanel({
         </TabsList>
         <TabsContent value="file">{dropZone}</TabsContent>
         <TabsContent value="link">
-          <LinkImport onGetClips={onLink} busy={importing} initialUrl={(project?.link as { url?: string } | null)?.url ?? ""} />
+          <LinkImport onReady={onLinkReady} onSubmit={onLinkSubmit} busy={importing} initialUrl={(project?.link as { url?: string } | null)?.url ?? ""} />
         </TabsContent>
       </Tabs>
-      {candidates.length > 0 && !uploading && !importing && (
-        <div className="grid gap-1.5">
-          <label htmlFor="clip-from-project" className="flex items-center gap-2 text-sm font-medium">
-            <FolderOpen aria-hidden className="size-4 text-lavender" /> Or use a video from your projects
-          </label>
-          <Select onValueChange={onPick}>
-            <SelectTrigger id="clip-from-project" className="w-full">
-              <SelectValue placeholder="Choose a project" />
-            </SelectTrigger>
-            <SelectContent>
-              {candidates.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                  {p.duration ? ` · ${formatDuration(p.duration)}` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-    </div>
   );
 
   return (
     <GlassCard className="p-5 sm:p-6">
-      <CardHeader icon={FileVideo} title="Source video" description="The video the AI will analyze. Use one you own or have permission to use." />
+      <CardHeader icon={FileVideo} title="Source video" description="Paste a link or upload a video. The AI finds the best moments and makes them into Shorts, Reels and TikToks." />
       <div className="mt-5">
         {asset && !changing ? (
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] sm:items-center">

@@ -54,7 +54,7 @@ class GroqWhisper:
         api_key: str | None = None,
         client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
-        max_wait_s: float = 5400.0,
+        max_wait_s: float = 4 * 3600.0,  # a 5-hour video needs ~2.5 h of free-plan waits
     ):
         self.model = model
         self._key = api_key

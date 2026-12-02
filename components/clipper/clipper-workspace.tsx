@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { JobProgress } from "@/components/common/job-progress";
@@ -13,7 +13,6 @@ import { parseVideoLink, type ResolvedMedia } from "@/lib/platforms";
 import { createJob, latestJob, useJob } from "@/lib/data/jobs";
 import { listClips, useClipsRealtime } from "@/lib/data/clips";
 import { useQuery } from "@/lib/data/use-query";
-import { useProjects } from "@/lib/data/hooks";
 import { uploadVideo } from "@/lib/upload";
 import { CAPTION_TEMPLATES, DEFAULT_CAPTION_STYLE } from "@/lib/sample-data";
 import type { AspectRatio } from "@/lib/types";
@@ -54,7 +53,6 @@ export function ClipperWorkspace() {
   const importJob = useJob(importJobId);
   const importDone = importJob?.status === "succeeded";
   const importing = startingImport || importJob?.status === "queued" || importJob?.status === "running";
-  const { data: projects } = useProjects();
   const clipsQuery = useQuery(() => (projectId ? listClips(projectId) : Promise.resolve([])), [projectId]);
   useClipsRealtime(projectId);
 
@@ -98,7 +96,6 @@ export function ClipperWorkspace() {
     // importDone / jobDone: reload once the worker has attached the video or finished clipping
   }, [projectId, importDone, jobDone]);
 
-  const candidates = useMemo(() => (projects ?? []).filter((p) => p.sourceAssetId && p.id !== projectId && (p.kind === "import" || p.kind === "clip")), [projects, projectId]);
 
   const onFile = async (file: File) => {
     setUploadPct(0);
@@ -126,7 +123,7 @@ export function ClipperWorkspace() {
     }
   };
 
-  // Paste link → Get clips: one clip_link job downloads (all of a short video, or only audio + the chosen moments of a long one) and clips it.
+  // Paste link → Generate clips: one clip_link job downloads (all of a short video, or only audio + the chosen moments of a long one) and clips it.
   const onLink = async (url: string, meta: ResolvedMedia | null) => {
     const parsed = parseVideoLink(url);
     if (!parsed.ok) return void toast.error(parsed.message);
@@ -172,9 +169,15 @@ export function ClipperWorkspace() {
     caption_style: settings.autoSubtitles ? captionStyle() : null,
   });
 
+  // the link typed in the Paste link field (null when empty / invalid / refused)
+  const [pendingLink, setPendingLink] = useState<{ url: string; meta: ResolvedMedia | null } | null>(null);
+  const onLinkReady = useCallback((l: { url: string; meta: ResolvedMedia | null } | null) => setPendingLink(l), []);
+
   const generate = async () => {
+    const linkUrl = (project?.link as { url?: string } | null)?.url;
+    // a new link in the field: clip it (new project, or this one if it has no video yet)
+    if (pendingLink && !(linkSource && pendingLink.url === linkUrl)) return onLink(pendingLink.url, pendingLink.meta);
     if (!project) return;
-    const linkUrl = (project.link as { url?: string } | null)?.url;
     const res = asset
       ? await createJob("analyze_and_clip", { project_id: project.id, asset_id: asset.id, ...clipSettings() })
       : linkSource && linkUrl
@@ -200,11 +203,10 @@ export function ClipperWorkspace() {
           project={project}
           asset={asset}
           videoUrl={videoUrl}
-          candidates={candidates}
           uploadPct={uploadPct}
           onFile={(f) => void onFile(f)}
-          onPick={(id) => router.replace(`/clipper?project=${id}`)}
-          onLink={onLink}
+          onLinkReady={onLinkReady}
+          onLinkSubmit={() => void generate()}
           importing={importing}
           linkSource={linkSource}
           key={project?.id ?? "none"}
@@ -233,10 +235,10 @@ export function ClipperWorkspace() {
       <div className="min-w-0 xl:sticky xl:top-22 xl:self-start">
         <ClipSettings
           onGenerate={() => void generate()}
-          busy={busy}
-          canGenerate={(!!asset || linkSource) && uploadPct === null && !importing}
+          busy={busy || importing}
+          canGenerate={(!!asset || linkSource || !!pendingLink) && uploadPct === null && !importing}
           hasClips={clips.length > 0}
-          disabledReason={uploadPct !== null ? "Waiting for the upload to finish." : importing ? "Waiting for the import to finish." : "Add a source video to enable generation."}
+          disabledReason={uploadPct !== null ? "Waiting for the upload to finish." : importing ? "Waiting for the import to finish." : "Paste a link or upload a video first."}
         />
       </div>
     </div>

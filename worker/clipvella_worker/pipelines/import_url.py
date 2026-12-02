@@ -22,7 +22,7 @@ ALLOWED_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "facebook.com", "fb.wa
 
 def max_import_seconds() -> float:
     try:
-        return float(os.environ.get("WORKER_MAX_IMPORT_MINUTES", "180")) * 60
+        return float(os.environ.get("WORKER_MAX_IMPORT_MINUTES", "300")) * 60
     except ValueError:
         return 10800.0
 

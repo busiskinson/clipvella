@@ -68,7 +68,7 @@ def test_import_saves_video_and_attaches_it_to_the_project(tmp_path, test_video)
         ({**INFO, "availability": "needs_auth"}, "private or needs a login"),
         ({**INFO, "availability": "premium_only"}, "paid or members-only"),
         ({**INFO, "live_status": "is_live"}, "Live streams"),
-        ({**INFO, "duration": 181 * 60}, "longer than 180 minutes"),
+        ({**INFO, "duration": 301 * 60}, "longer than 300 minutes"),
         ({**INFO, "_type": "playlist"}, "playlist"),
     ],
 )

@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
-import { ClipboardPaste, Link2, Loader2, ShieldCheck, Sparkles, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ClipboardPaste, Link2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { PlatformChip } from "@/components/downloader/shared";
@@ -15,22 +15,25 @@ import { LinkCheckCard, checkResult } from "./link-check-card";
 const PLATFORMS: SupportedPlatform[] = ["tiktok", "youtube", "facebook"];
 
 /**
- * Paste a TikTok / YouTube / Facebook link → validate it → Get clips.
- * The worker checks the link (length, livestream status) without downloading; clipping starts only after the user
- * confirms they own the video or have permission. The same checks run again on the server and the worker.
+ * Paste a TikTok / YouTube / Facebook link → validate it. The one Generate clips button lives in Clip settings: this
+ * reports the usable link up (`onReady`), and Enter in the field starts it too.
+ * The worker checks the link (length, livestream status) without downloading. Clipvella is owner-only, so the owner's
+ * permission to use the video is assumed; the server and the worker still refuse private, live, paid and DRM videos.
  */
 export function LinkImport({
-  onGetClips,
+  onReady,
+  onSubmit,
   busy,
   initialUrl = "",
 }: {
-  onGetClips: (url: string, meta: ResolvedMedia | null) => Promise<void>;
+  /** the link Generate clips will use, or null while it's empty, invalid or refused */
+  onReady: (link: { url: string; meta: ResolvedMedia | null } | null) => void;
+  onSubmit: () => void;
   busy: boolean;
   initialUrl?: string;
 }) {
   const id = useId();
   const [value, setValue] = useState(initialUrl);
-  const [rights, setRights] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState<{ url: string; meta: ResolvedMedia | null; jobId: string | null } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,6 +46,13 @@ export function LinkImport({
   const message = error ?? hint;
   const current = parsed?.ok && checked?.url === parsed.url ? checked : null;
   const refused = checkResult(current ? checkJob : null)?.ok === false;
+  const readyUrl = parsed?.ok && !refused ? parsed.url : null;
+  const readyMeta = current?.meta ?? null;
+
+  useEffect(() => {
+    onReady(readyUrl ? { url: readyUrl, meta: readyMeta } : null);
+  }, [readyUrl, readyMeta, onReady]);
+  useEffect(() => () => onReady(null), [onReady]);
 
   // Validate source: instant oEmbed details plus the worker's quick check, once per link.
   const validate = (raw: string) => {
@@ -62,13 +72,12 @@ export function LinkImport({
     timer.current = setTimeout(() => validate(raw), 500);
   };
 
-  const submit = async () => {
+  const submit = () => {
     const link = parseVideoLink(value);
     if (!link.ok) return setError(link.message);
-    if (!rights) return setError("Confirm that you own this video or have permission to use it.");
     if (refused) return;
     setError(null);
-    await onGetClips(link.url, current?.meta ?? null);
+    onSubmit();
   };
 
   const paste = async () => {
@@ -89,7 +98,7 @@ export function LinkImport({
       className="grid gap-3"
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        submit();
       }}
     >
       <label htmlFor={id} className="text-sm font-medium">
@@ -139,36 +148,10 @@ export function LinkImport({
 
       {current && <LinkCheckCard meta={current.meta} check={checkJob} workerOnline={worker.online} />}
 
-      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-sm">
-        <input
-          type="checkbox"
-          checked={rights}
-          disabled={busy}
-          onChange={(e) => {
-            setRights(e.target.checked);
-            setError(null);
-          }}
-          className="mt-0.5 size-4 shrink-0 accent-violet"
-        />
-        <span>
-          I own this video or have permission to use it <span className="text-muted-foreground">(required)</span>
-        </span>
-      </label>
-
       <p id={`${id}-msg`} role={error ? "alert" : undefined} className={cn("text-sm", message ? "text-destructive" : "sr-only")}>
-        {message ?? "Paste a link, confirm you may use it, then get clips."}
+        {message ?? "Paste a link, choose your clip settings, then generate clips."}
       </p>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck aria-hidden className="size-3.5 shrink-0 text-ice" /> Public videos and finished livestreams up to 3 hours. Private, live, paid or
-          DRM-protected videos are refused.
-        </p>
-        <Button type="submit" disabled={busy || !value.trim() || refused}>
-          {busy ? <Loader2 aria-hidden className="animate-spin" /> : <Sparkles aria-hidden />}
-          {busy ? "Starting…" : "Get clips"}
-        </Button>
-      </div>
     </form>
   );
 }

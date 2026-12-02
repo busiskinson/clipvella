@@ -37,8 +37,8 @@ export function LinkCheckCard({ meta, check, workerOnline }: { meta: ResolvedMed
   if (result && !result.ok) status = { icon: AlertTriangle, tone: "text-destructive", text: result.reason ?? "This video can't be used." };
   else if (result?.ok && result.live_status === "was_live") status = { icon: Radio, tone: "text-success", text: "Recording of a livestream ✓" };
   else if (result?.ok) status = { icon: CheckCircle2, tone: "text-success", text: "Ready to clip ✓" };
-  else if (check?.status === "failed") status = { icon: AlertTriangle, tone: "text-warning", text: "Couldn't check this link. You can still try Get clips." };
-  else if (running && !workerOnline) status = { icon: PlugZap, tone: "text-warning", text: "Your worker is offline, so the length can't be checked yet. Get clips will wait for it." };
+  else if (check?.status === "failed") status = { icon: AlertTriangle, tone: "text-warning", text: "Couldn't check this link. You can still try Generate clips." };
+  else if (running && !workerOnline) status = { icon: PlugZap, tone: "text-warning", text: "Your worker is offline, so the length can't be checked yet. Generate clips will wait for it." };
   else status = { icon: Loader2, tone: "text-muted-foreground", text: "Checking length and availability…", spin: true };
   const Icon = status.icon;
 

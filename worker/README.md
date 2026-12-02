@@ -44,13 +44,13 @@ permission, **Get clips** runs one `clip_link` job:
 
 - **Up to 10 minutes:** the whole video is downloaded (≤720p, fitted to the 50 MB storage limit), saved as the
   project's source and clipped like an upload.
-- **Longer (up to `WORKER_MAX_IMPORT_MINUTES`, default 180):** audio first. Only the audio is downloaded and stored
+- **Longer (up to `WORKER_MAX_IMPORT_MINUTES`, default 300):** audio first. Only the audio is downloaded and stored
   (`projects/{id}/audio/…ogg`, ~11 MB per hour), Whisper transcribes it, Gemini picks moments in 30-minute windows,
-  then only those few sections are downloaded and rendered. The full video is never stored. Re-trimming a clip
+  then only those few sections are downloaded (HLS when the platform offers it, so it jumps straight to the moment; two at a time) and rendered. The full video is never stored. Re-trimming a clip
   downloads just that part again; Regenerate reuses the saved transcript.
 
 Groq's free plan transcribes about 2 h of audio per hour. When it says "slow down", the job waits (the Clipper shows
-"resumes around HH:MM") for up to 90 minutes in total. A worker restart resumes the job instead of starting over.
+"resumes around HH:MM") for up to 4 hours in total (a 5-hour video needs about 2.5 hours of waiting on the free plan). A worker restart resumes the job instead of starting over.
 
 Refused: private, login-only, paid, live (still streaming) and DRM-protected videos, playlists, and videos over the
 length limit. No browser cookies or accounts are used. Platforms change often; if imports start failing, update yt-dlp:
