@@ -430,3 +430,77 @@ def test_long_link_renders_clips_straight_from_the_stream(tmp_path, test_video):
     ready = [c for c in db.tables["clips"].values() if c["status"] == "ready"]
     asset = db.one("media_assets", ready[0]["output_asset_id"])
     assert (asset["width"], asset["height"]) == (1080, 1920)
+
+
+# ---------------- uploads overlap the next clip's encode ----------------
+
+
+def _clips_db(n):
+    db = FakeDb()
+    return db, [db.add("clips", {"owner_id": "u1", "project_id": "p", "title": f"c{i}", "status": "pending"}) for i in range(n)]
+
+
+def test_render_clips_uploads_in_background_while_next_clip_renders(tmp_path):
+    import threading
+    import time
+
+    from clipvella_worker.pipelines.clips import render_clips
+
+    db, clips = _clips_db(3)
+    events, lock = [], threading.Lock()
+
+    def log(e):
+        with lock:
+            events.append(e)
+
+    def render(clip, i):
+        log(f"render{i}")
+        time.sleep(0.05)
+
+        def save():
+            log(f"save{i}-start")
+            time.sleep(0.15)
+            db.update("clips", clip["id"], {"status": "ready"})
+            log(f"save{i}-end")
+
+        return save
+
+    assert render_clips(type("D", (), {"db": db})(), JobContext(workdir=tmp_path), clips, render, (60, 95)) == (3, 0)
+    # clip 1 renders while clip 0 is still uploading
+    assert events.index("render1") < events.index("save0-end")
+    assert all(db.one("clips", c["id"])["status"] == "ready" for c in clips)
+
+
+def test_background_upload_failure_marks_only_that_clip(tmp_path):
+    from clipvella_worker.pipelines.clips import render_clips
+
+    db, clips = _clips_db(3)
+
+    def render(clip, i):
+        def save():
+            if i == 1:
+                raise RuntimeError("upload broke")
+            db.update("clips", clip["id"], {"status": "ready"})
+        return save
+
+    deps = type("D", (), {"db": db})()
+    assert render_clips(deps, JobContext(workdir=tmp_path), clips, render, (60, 95)) == (2, 1)
+    assert db.one("clips", clips[1]["id"])["error"] == "upload broke"
+
+
+def test_storage_full_during_background_upload_stops_the_rest(tmp_path):
+    from clipvella_worker.pipelines.clips import render_clips
+    from clipvella_worker.pipelines.common import StorageFull
+
+    db, clips = _clips_db(3)
+
+    def render(clip, i):
+        def save():
+            if i == 1:
+                raise StorageFull()
+            db.update("clips", clip["id"], {"status": "ready"})
+        return save
+
+    deps = type("D", (), {"db": db})()
+    assert render_clips(deps, JobContext(workdir=tmp_path), clips, render, (60, 95)) == (1, 2)
+    assert [db.one("clips", c["id"])["status"] for c in clips] == ["ready", "failed", "failed"]
