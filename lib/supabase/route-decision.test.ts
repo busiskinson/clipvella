@@ -14,9 +14,9 @@ describe("routeDecision", () => {
     expect(routeDecision("/", "", true)).toEqual({ kind: "next" });
   });
 
-  it("serves /welcome to visitors and sends the owner home", () => {
+  it("serves /welcome to visitors and to the signed-in owner (to preview the landing page)", () => {
     expect(routeDecision("/welcome", "", false)).toEqual({ kind: "next" });
-    expect(routeDecision("/welcome", "", true)).toEqual({ kind: "redirect", to: "/" });
+    expect(routeDecision("/welcome", "", true)).toEqual({ kind: "next" });
   });
 
   it("still sends signed-out deep links to login with next", () => {

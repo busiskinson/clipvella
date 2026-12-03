@@ -10,7 +10,8 @@ const under = (path: string, base: string) => path === base || path.startsWith(`
 export function routeDecision(path: string, search: string, signedIn: boolean): RouteDecision {
   const isAuth = AUTH_PATHS.some((p) => under(path, p));
   const isLanding = under(path, LANDING_PATH);
-  if (signedIn) return isAuth || isLanding ? { kind: "redirect", to: "/" } : { kind: "next" };
+  // The owner can still open /welcome to preview the public landing page.
+  if (signedIn) return isAuth ? { kind: "redirect", to: "/" } : { kind: "next" };
   if (path === "/") return { kind: "rewrite", to: LANDING_PATH };
   if (isAuth || isLanding) return { kind: "next" };
   return { kind: "redirect", to: `/login?next=${encodeURIComponent(path + search)}` };
