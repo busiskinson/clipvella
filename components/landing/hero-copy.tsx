@@ -14,7 +14,7 @@ export function HeroCopy() {
       </h1>
       <p className="mt-5 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">{HERO.subtitle}</p>
       <Button asChild size="lg" className="mt-8 h-12 px-6 text-base">
-        <a href="#showcase">
+        <a href="#how-it-works">
           {HERO.cta} <ArrowDown aria-hidden />
         </a>
       </Button>

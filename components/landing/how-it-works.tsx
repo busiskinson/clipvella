@@ -8,7 +8,7 @@ const ICONS = [Link2, Sparkles, Clapperboard];
 
 export function HowItWorks() {
   return (
-    <section aria-labelledby="how-title" className="mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28">
+    <section id="how-it-works" aria-labelledby="how-title" className="scroll-mt-8 mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28">
       <h2 id="how-title" className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
         How it works
       </h2>

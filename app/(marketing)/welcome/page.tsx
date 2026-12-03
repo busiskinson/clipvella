@@ -3,7 +3,6 @@ import { LandingHeader } from "@/components/landing/landing-header";
 import { HeroCopy } from "@/components/landing/hero-copy";
 import { HeroStage } from "@/components/landing/hero-stage";
 import { HowItWorks } from "@/components/landing/how-it-works";
-import { Showcase } from "@/components/landing/showcase";
 import { Features } from "@/components/landing/features";
 import { BuiltWith } from "@/components/landing/built-with";
 import { LandingFooter } from "@/components/landing/landing-footer";
@@ -29,7 +28,6 @@ export default function WelcomePage() {
           <HeroCopy />
         </section>
         <HowItWorks />
-        <Showcase />
         <Features />
         <BuiltWith />
       </main>
