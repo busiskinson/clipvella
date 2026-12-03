@@ -27,13 +27,21 @@ export const FEATURES = [
 export const BUILT_WITH = ["Next.js", "Supabase", "Groq Whisper", "Google Gemini", "FFmpeg", "Three.js"] as const;
 
 export interface ShowcaseClip {
-  src: string;
-  poster: string;
+  /** a frame taken from the rendered clip video */
+  image: string;
+  /** the title Clipvella's AI gave the clip */
   title: string;
 }
 
-/** Real clips Clipvella made from NASA public-domain footage (files in public/showcase). */
-export const SHOWCASE: ShowcaseClip[] = [];
+/**
+ * Frames from real clips Clipvella made from NASA's "Expedition 67 - Space Station Astronauts Answer Florida
+ * Student Questions" (NASA Video, public domain). Files in public/showcase.
+ */
+export const SHOWCASE: ShowcaseClip[] = [
+  { image: "/showcase/clip-1.jpg", title: "Taking a Look at the Top" },
+  { image: "/showcase/clip-2.jpg", title: "Station Communications Check" },
+  { image: "/showcase/clip-3.jpg", title: "The Result of the War" },
+];
 
-export const SHOWCASE_CREDIT = "Made with Clipvella from NASA public-domain footage";
+export const SHOWCASE_CREDIT = "Frames from clips made with Clipvella from NASA public-domain footage";
 export const FOOTER = "Built by Clipvella Team";

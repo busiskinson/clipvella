@@ -47,3 +47,6 @@ next-env.d.ts
 worker/.env
 worker/.venv/
 __pycache__/
+
+# Playwright MCP screenshots and logs
+.playwright-mcp/
