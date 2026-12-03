@@ -1,11 +1,12 @@
 import { Captions, Clapperboard, Download, Scissors, type LucideIcon } from "lucide-react";
 import type { ProjectKind, ProjectStatus } from "@/lib/types";
 
+/** Every project opens in the AI Video Clipper; older edit/captions/import projects keep their label. */
 export const PROJECT_KIND_META: Record<ProjectKind, { label: string; href: string; icon: LucideIcon }> = {
   clip: { label: "AI Clips", href: "/clipper", icon: Scissors },
-  edit: { label: "Video edit", href: "/editor", icon: Clapperboard },
-  captions: { label: "Captions", href: "/captions", icon: Captions },
-  import: { label: "Imported video", href: "/downloader", icon: Download },
+  edit: { label: "Video edit", href: "/clipper", icon: Clapperboard },
+  captions: { label: "Captions", href: "/clipper", icon: Captions },
+  import: { label: "Imported video", href: "/clipper", icon: Download },
 };
 
 export const STATUS_META: Record<ProjectStatus, { label: string; className: string }> = {

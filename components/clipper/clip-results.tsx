@@ -2,15 +2,14 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Clapperboard, Copy, Download, Flame, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Copy, Download, Flame, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { JobProgress } from "@/components/common/job-progress";
-import { useOpenProject } from "@/components/common/use-open-project";
 import { updateClip, type ClipView } from "@/lib/data/clips";
 import { createJob, useJob } from "@/lib/data/jobs";
-import { createProject, getSignedUrl } from "@/lib/data/projects";
+import { getSignedUrl } from "@/lib/data/projects";
 import type { AspectRatio } from "@/lib/types";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -62,7 +61,6 @@ export function ClipResults({
 }
 
 function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; aspect: AspectRatio; subtitles: boolean; captionStyle: Record<string, unknown> | null }) {
-  const { openInEditor } = useOpenProject();
   const [title, setTitle] = useState(clip.title);
   const [start, setStart] = useState(String(clip.start_s));
   const [end, setEnd] = useState(String(clip.end_s));
@@ -102,16 +100,6 @@ function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; a
       window.location.href = await getSignedUrl("media", clip.video.path, 300, `${safe}.mp4`);
     } catch (err) {
       toast.error("Couldn't start the download", { description: err instanceof Error ? err.message : undefined });
-    }
-  };
-
-  const toEditor = async () => {
-    if (!clip.output_asset_id) return;
-    try {
-      const p = await createProject({ name: clip.title || "Clip edit", kind: "edit", aspect, sourceAssetId: clip.output_asset_id, thumbnailAssetId: clip.thumbnail_asset_id, status: "ready" });
-      openInEditor(p);
-    } catch (err) {
-      toast.error("Couldn't open the editor", { description: err instanceof Error ? err.message : undefined });
     }
   };
 
@@ -193,9 +181,6 @@ function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; a
           )}
           <Button size="sm" variant="glass" onClick={() => void download()} disabled={!clip.video || !!rendering}>
             <Download aria-hidden /> Download
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => void toEditor()} disabled={!clip.output_asset_id || !!rendering}>
-            <Clapperboard aria-hidden /> Edit
           </Button>
           <Button size="icon-sm" variant="ghost" aria-label="Copy title, description and hashtags" onClick={() => void copyMeta()}>
             <Copy aria-hidden />

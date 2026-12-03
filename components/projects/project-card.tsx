@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Clapperboard, Copy, MoreHorizontal, Pencil, Scissors, Trash2 } from "lucide-react";
+import { Copy, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { Project } from "@/lib/types";
 import { formatDate, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -32,9 +32,8 @@ export function ProjectCard({
   const kind = PROJECT_KIND_META[project.kind];
   const status = STATUS_META[project.status];
   const KindIcon = kind.icon;
-  const imported = !!project.source;
-  const hasMenu = onRename || onDuplicate || onDelete || imported;
-  const { openInEditor, openInClipper } = useOpenProject();
+  const hasMenu = onRename || onDuplicate || onDelete;
+  const { openInClipper } = useOpenProject();
   const durationLabel = project.duration ? formatDuration(project.duration) : project.source?.type === "link" ? "Linked" : "Empty";
 
   return (
@@ -54,22 +53,16 @@ export function ProjectCard({
       <div className="flex flex-1 items-start gap-3 p-4">
         <div className="min-w-0 flex-1">
           <h3 className="truncate font-sans text-sm font-semibold tracking-normal">
-            {imported ? (
-              <Link
-                href="/editor"
-                onClick={(e) => {
-                  e.preventDefault();
-                  openInEditor(project);
-                }}
-                className="after:absolute after:inset-0 focus-visible:outline-none"
-              >
-                {project.name}
-              </Link>
-            ) : (
-              <Link href={kind.href} className="after:absolute after:inset-0 focus-visible:outline-none">
-                {project.name}
-              </Link>
-            )}
+            <Link
+              href={`${kind.href}?project=${project.id}`}
+              onClick={(e) => {
+                e.preventDefault();
+                openInClipper(project);
+              }}
+              className="after:absolute after:inset-0 focus-visible:outline-none"
+            >
+              {project.name}
+            </Link>
           </h3>
           <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             <KindIcon aria-hidden className="size-3.5 text-lavender" />
@@ -88,17 +81,6 @@ export function ProjectCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {imported && (
-                <>
-                  <DropdownMenuItem onSelect={() => openInEditor(project)}>
-                    <Clapperboard aria-hidden /> Open in Editor
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => openInClipper(project)}>
-                    <Scissors aria-hidden /> Open in Clipper
-                  </DropdownMenuItem>
-                  {(onRename || onDuplicate || onDelete) && <DropdownMenuSeparator />}
-                </>
-              )}
               {onRename && (
                 <DropdownMenuItem onSelect={onRename}>
                   <Pencil aria-hidden /> Rename

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ClipboardPaste, Link2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { PlatformChip } from "@/components/downloader/shared";
+import { PlatformChip } from "@/components/common/media";
 import { resolveLink } from "@/lib/data/downloads";
 import { createJob, useJob, useWorkerStatus } from "@/lib/data/jobs";
 import { parseVideoLink, type ResolvedMedia } from "@/lib/platforms";

@@ -16,7 +16,7 @@ import { useQuery } from "@/lib/data/use-query";
 import { uploadVideo } from "@/lib/upload";
 import { CAPTION_TEMPLATES, DEFAULT_CAPTION_STYLE } from "@/lib/sample-data";
 import type { AspectRatio } from "@/lib/types";
-import { aspectFromSize } from "@/components/downloader/shared";
+import { aspectFromSize } from "@/components/common/media";
 import { SourcePanel } from "./source-panel";
 import { ClipSettings } from "./clip-settings";
 import { ClipResults } from "./clip-results";

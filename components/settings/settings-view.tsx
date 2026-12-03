@@ -174,7 +174,6 @@ export function SettingsView() {
           </div>
           <div className="divide-y divide-white/[0.06]">
             <ToggleRow id="auto-captions" label="Auto-generate captions" description="Add subtitles to new clips by default." checked={s.autoCaptions} onChange={(autoCaptions) => update({ autoCaptions })} />
-            <ToggleRow id="snapping" label="Timeline snapping" description="Snap clips to edges and the playhead in the editor." checked={s.timelineSnapping} onChange={(timelineSnapping) => update({ timelineSnapping })} />
           </div>
         </div>
       </GlassCard>

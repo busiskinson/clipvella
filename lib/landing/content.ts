@@ -19,17 +19,14 @@ export const NAV = [
 export const STEPS = [
   { title: "Paste a link", body: "YouTube, TikTok or Facebook — finished livestreams up to 5 hours, or upload your own file." },
   { title: "AI finds the best moments", body: "Whisper transcribes every word; Gemini picks the parts people will want to watch and share." },
-  { title: "Ready-to-post shorts", body: "Vertical clips with burned-in captions, titled and ready to download — or polish them in the editor." },
+  { title: "Ready-to-post shorts", body: "Vertical clips with burned-in captions, titled and ready to download." },
 ] as const;
 
-/** Bento order: wide cards first and last so the 3-column grid has no gaps (2+1 / 1+1+1 / 1+2). */
+/** Bento order: wide cards first and last so the 3-column grid has no gaps (2+1 / 1+2). */
 export const FEATURES = [
   { icon: "Sparkles", title: "AI highlight detection", body: "Whisper writes a word-level transcript; Gemini ranks every moment and picks the ones people will want to watch and share.", wide: true, visual: "highlights" },
   { icon: "Link2", title: "Links up to 5 hours", body: "Finished livestreams and long videos, processed audio-first so only the clips are saved." },
   { icon: "RectangleVertical", title: "Every format", body: "9:16, 1:1, 4:5 and 16:9 — centre-cropped and sized for each platform." },
-  { icon: "Clapperboard", title: "Editor", body: "Trim, arrange and fine-tune clips on a timeline." },
-  { icon: "Download", title: "Downloader", body: "Save public videos you own or have permission to use." },
-  { icon: "Type", title: "Caption Studio", body: "Edit the transcript and caption look, then export captions." },
   { icon: "Captions", title: "Auto captions with styles", body: "Karaoke-style word highlights and caption templates, burned into the video.", wide: true, visual: "captions" },
 ] as const;
 

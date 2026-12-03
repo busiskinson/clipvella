@@ -1,9 +1,9 @@
-import { Captions, Clapperboard, Download, Link2, RectangleVertical, Sparkles, Type } from "lucide-react";
+import { Captions, Link2, RectangleVertical, Sparkles } from "lucide-react";
 import { FEATURES } from "@/lib/landing/content";
 import { cn } from "@/lib/utils";
 import { SectionHeading } from "./section-heading";
 
-const ICONS = { Captions, Clapperboard, Download, Link2, RectangleVertical, Sparkles, Type };
+const ICONS = { Captions, Link2, RectangleVertical, Sparkles };
 
 /** Illustration: a transcript timeline with the AI's picks lit up (decorative, not real data). */
 function HighlightsVisual() {

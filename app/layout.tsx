@@ -9,7 +9,7 @@ const spaceGrotesk = Space_Grotesk({ variable: "--font-space-grotesk", subsets: 
 
 export const metadata: Metadata = {
   title: { default: "Clipvella", template: "%s · Clipvella" },
-  description: "AI-powered clipping, editing, captions and video import for short-form video.",
+  description: "AI video clipper: turn long videos into captioned short-form clips.",
 };
 
 export const viewport: Viewport = {

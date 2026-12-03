@@ -2,7 +2,6 @@
 
 import type { AspectRatio, SupportedPlatform } from "@/lib/types";
 import { PLATFORM_LABEL } from "@/lib/platforms";
-import type { HistoryStatus } from "@/lib/data/downloads";
 import { cn } from "@/lib/utils";
 
 export const PLATFORM_DOT: Record<SupportedPlatform, string> = {
@@ -24,19 +23,6 @@ export function PlatformChip({ platform, active, className }: { platform: Suppor
       {PLATFORM_LABEL[platform]}
     </span>
   );
-}
-
-export const STATUS_STYLE: Record<HistoryStatus, { label: string; className: string }> = {
-  analyzed: { label: "Analyzed", className: "border-white/15 bg-white/[0.06] text-muted-foreground" },
-  imported: { label: "Imported", className: "border-success/30 bg-success/10 text-success" },
-  downloaded: { label: "Downloaded", className: "border-ice/30 bg-ice/10 text-ice" },
-  "download-unavailable": { label: "Needs media service", className: "border-warning/30 bg-warning/10 text-warning" },
-  failed: { label: "Failed", className: "border-destructive/30 bg-destructive/10 text-destructive" },
-};
-
-export function StatusBadge({ status }: { status: HistoryStatus }) {
-  const s = STATUS_STYLE[status];
-  return <span className={cn("inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-medium whitespace-nowrap", s.className)}>{s.label}</span>;
 }
 
 /** Closest supported canvas for real pixel dimensions. */
