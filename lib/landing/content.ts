@@ -14,7 +14,6 @@ export const HERO = {
 export const NAV = [
   { href: "#how-it-works", label: "How it works" },
   { href: "#features", label: "Features" },
-  { href: "#built-with", label: "Built with" },
 ] as const;
 
 export const STEPS = [
@@ -33,7 +32,5 @@ export const FEATURES = [
   { icon: "Type", title: "Caption Studio", body: "Edit the transcript and caption look, then export captions." },
   { icon: "Captions", title: "Auto captions with styles", body: "Karaoke-style word highlights and caption templates, burned into the video.", wide: true, visual: "captions" },
 ] as const;
-
-export const BUILT_WITH = ["Next.js", "Supabase", "Groq Whisper", "Google Gemini", "FFmpeg", "Three.js"] as const;
 
 export const FOOTER = "Built by Clipvella Team";

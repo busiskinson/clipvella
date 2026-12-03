@@ -4,7 +4,6 @@ import { HeroCopy } from "@/components/landing/hero-copy";
 import { HeroStage } from "@/components/landing/hero-stage";
 import { HowItWorks } from "@/components/landing/how-it-works";
 import { Features } from "@/components/landing/features";
-import { BuiltWith } from "@/components/landing/built-with";
 import { LandingFooter } from "@/components/landing/landing-footer";
 
 export const metadata: Metadata = {
@@ -29,7 +28,6 @@ export default function WelcomePage() {
         </section>
         <HowItWorks />
         <Features />
-        <BuiltWith />
       </main>
       <LandingFooter />
     </div>
