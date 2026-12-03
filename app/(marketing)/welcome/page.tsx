@@ -23,7 +23,7 @@ export default function WelcomePage() {
     <div className="relative min-h-dvh overflow-x-clip">
       <LandingHeader />
       <main id="main">
-        <section aria-label="Clipvella" className="relative isolate min-h-[100svh] overflow-hidden">
+        <section aria-label="Clipvella" className="relative isolate min-h-[100svh] overflow-hidden lg:min-h-[760px]">
           <HeroStage />
           <HeroCopy />
         </section>

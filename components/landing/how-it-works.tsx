@@ -3,17 +3,21 @@
 import { motion } from "framer-motion";
 import { Clapperboard, Link2, Sparkles } from "lucide-react";
 import { STEPS } from "@/lib/landing/content";
+import { SectionHeading } from "./section-heading";
 
 const ICONS = [Link2, Sparkles, Clapperboard];
 
 export function HowItWorks() {
   return (
-    <section id="how-it-works" aria-labelledby="how-title" className="scroll-mt-8 mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28">
-      <h2 id="how-title" className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
-        How it works
-      </h2>
-      <p className="mt-3 max-w-xl text-muted-foreground">Three steps from a long video to clips you can post today.</p>
-      <ol className="mt-10 grid gap-5 [perspective:1200px] md:grid-cols-3">
+    <section id="how-it-works" aria-labelledby="how-title" className="scroll-mt-20 mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-24">
+      <SectionHeading
+        id="how-title"
+        eyebrow="How it works"
+        title="From a long video to shorts in three steps"
+        sub="No timeline scrubbing. Paste a link, pick your settings, and the AI does the watching."
+      />
+      <ol className="relative mt-12 grid gap-5 [perspective:1200px] md:grid-cols-3">
+        <span aria-hidden className="pointer-events-none absolute inset-x-10 top-[3.35rem] hidden h-px bg-gradient-to-r from-transparent via-violet/50 to-transparent md:block" />
         {STEPS.map((step, i) => {
           const Icon = ICONS[i];
           return (
