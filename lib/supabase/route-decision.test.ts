@@ -23,6 +23,11 @@ describe("routeDecision", () => {
     expect(routeDecision("/clipper", "?project=1", false)).toEqual({ kind: "redirect", to: "/login?next=%2Fclipper%3Fproject%3D1" });
   });
 
+  it("has no sign-up page: /signup goes to login (owner-only workspace)", () => {
+    expect(routeDecision("/signup", "", false)).toEqual({ kind: "redirect", to: "/login" });
+    expect(routeDecision("/signup", "", true)).toEqual({ kind: "redirect", to: "/" });
+  });
+
   it("keeps the auth pages rules", () => {
     expect(routeDecision("/login", "", true)).toEqual({ kind: "redirect", to: "/" });
     expect(routeDecision("/login", "", false)).toEqual({ kind: "next" });

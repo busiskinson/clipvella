@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,20 +9,19 @@ import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { safeNext } from "@/lib/safe-next";
 
-type Mode = "login" | "signup";
-
 /** Maps Supabase auth errors to plain-language messages. */
-export function authMessage(mode: Mode, raw: string): string {
+export function authMessage(raw: string): string {
   const m = raw.toLowerCase();
   if (m.includes("signups not allowed") || m.includes("signup is disabled")) return "Sign-ups are closed for this workspace.";
   if (m.includes("invalid login credentials")) return "That email and password don't match an account.";
   if (m.includes("already registered") || m.includes("already been registered")) return "An account with this email already exists. Log in instead.";
   if (m.includes("email not confirmed")) return "Confirm your email first, or turn off email confirmation in Supabase.";
   if (m.includes("rate limit")) return "Too many attempts. Wait a minute and try again.";
-  return mode === "login" ? `Couldn't log in: ${raw}` : `Couldn't create the account: ${raw}`;
+  return `Couldn't log in: ${raw}`;
 }
 
-export function AuthForm({ mode }: { mode: Mode }) {
+/** Owner sign-in. Sign-ups are closed (the block_extra_signups trigger refuses any second account). */
+export function AuthForm() {
   const router = useRouter();
   const params = useSearchParams();
   const [email, setEmail] = useState("");
@@ -38,13 +36,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
     setBusy(true);
     setError(null);
     const supabase = createClient();
-    const { data, error: err } =
-      mode === "login"
-        ? await supabase.auth.signInWithPassword({ email, password })
-        : await supabase.auth.signUp({ email, password });
+    const { data, error: err } = await supabase.auth.signInWithPassword({ email, password });
     setBusy(false);
-    if (err) return setError(authMessage(mode, err.message));
-    if (!data.session) return setError("Check your inbox to confirm your email, then log in.");
+    if (err) return setError(authMessage(err.message));
+    if (!data.session) return setError("Couldn't log in. Try again.");
     router.replace(safeNext(params.get("next")));
     router.refresh();
   };
@@ -60,18 +55,12 @@ export function AuthForm({ mode }: { mode: Mode }) {
         <Input
           id="password"
           type="password"
-          autoComplete={mode === "login" ? "current-password" : "new-password"}
+          autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           className="h-11"
-          aria-describedby="password-help"
           required
         />
-        {mode === "signup" && (
-          <p id="password-help" className="text-xs text-muted-foreground">
-            At least 8 characters.
-          </p>
-        )}
       </div>
       {error && (
         <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-sm text-destructive">
@@ -80,25 +69,9 @@ export function AuthForm({ mode }: { mode: Mode }) {
       )}
       <Button type="submit" size="lg" disabled={busy}>
         {busy && <Loader2 aria-hidden className="animate-spin" />}
-        {mode === "login" ? "Log in" : "Create account"}
+        Log in
       </Button>
-      <p className="text-center text-sm text-muted-foreground">
-        {mode === "login" ? (
-          <>
-            First time here?{" "}
-            <Link href="/signup" className="text-lavender underline-offset-4 hover:underline">
-              Create the owner account
-            </Link>
-          </>
-        ) : (
-          <>
-            Already have an account?{" "}
-            <Link href="/login" className="text-lavender underline-offset-4 hover:underline">
-              Log in
-            </Link>
-          </>
-        )}
-      </p>
+      <p className="text-center text-xs text-muted-foreground">Private workspace. Sign-ups are closed.</p>
     </form>
   );
 }
