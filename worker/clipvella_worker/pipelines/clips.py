@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Callable
 
 from ..ai.base import Transcript, Word
 from ..captions import to_ass
@@ -30,10 +32,13 @@ def length_range(value: str | None) -> tuple[float, float]:
 
 def _render_one(
     deps: Deps, ctx: JobContext, clip: dict, src: Path | str, info: MediaInfo, aspect: str, words: list[Word] | None, style: dict | None, src_offset: float = 0.0,
-    audio: str | None = None, headers: str | None = None, fps: int | None = None,
-) -> None:
+    audio: str | None = None, headers: str | None = None, fps: int | None = None, defer: bool = False,
+) -> Callable[[], None] | None:
     """Renders one clip. `src` starts at `src_offset` seconds of the original video (a downloaded section), or is a
-    stream URL read directly (with a separate `audio` stream URL) so the clip is encoded only once."""
+    stream URL read directly (with a separate `audio` stream URL) so the clip is encoded only once.
+
+    With defer=True the upload isn't done here: the returned save() does it, so render_clips can upload this clip
+    while the next one encodes."""
     owner, project_id, clip_id = clip["owner_id"], clip["project_id"], clip["id"]
     deps.db.update("clips", clip_id, {"status": "rendering", "error": None})
     out = ctx.workdir / f"{clip_id}.mp4"
@@ -49,6 +54,18 @@ def _render_one(
     thumb = ffmpeg.thumbnail(out, ctx.workdir / f"{clip_id}.jpg", min(1.0, (clip["end_s"] - clip["start_s"]) / 2))
     probe = ffmpeg.probe(out)
 
+    def save() -> None:
+        _save_one(deps, clip, out, thumb, probe)
+
+    if defer:
+        return save
+    save()
+    return None
+
+
+def _save_one(deps: Deps, clip: dict, out: Path, thumb: Path, probe: MediaInfo) -> None:
+    """Uploads a rendered clip and its thumbnail and marks the clip ready."""
+    owner, project_id, clip_id = clip["owner_id"], clip["project_id"], clip["id"]
     ensure_space(deps, owner, out.stat().st_size + thumb.stat().st_size)
     vpath, tpath = clip_video_path(owner, project_id, clip_id), clip_thumb_path(owner, project_id, clip_id)
     vsize = deps.storage.upload("media", vpath, out, "video/mp4")
@@ -88,25 +105,56 @@ def run_analyze(job: dict, ctx: JobContext, deps: Deps) -> dict:
 def render_clips(deps: Deps, ctx: JobContext, clips: list[dict], render, span: tuple[int, int], already_ready: int = 0) -> tuple[int, int]:
     """Renders clips one by one with render(clip, index). One bad clip never loses the others; full storage stops the run.
 
-    Returns (rendered, failed). Raises if nothing could be rendered.
+    When render returns a save() callable, that upload runs in the background while the next clip encodes (a slow
+    home upload no longer adds to every clip). Returns (rendered, failed). Raises if nothing could be rendered.
     """
     lo, hi = span
     rendered = 0
-    for i, clip in enumerate(clips):
-        ctx.report(lo + int((hi - lo) * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
+    stopped: StorageFull | None = None
+    pending: tuple[int, Future] | None = None
+    uploads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload")
+
+    def attempt(i: int, run: Callable[[], object]) -> tuple[str, object]:
+        """("ok", result) | ("failed", None) after marking clip i failed | ("stop", None) when storage is full."""
+        nonlocal stopped
         try:
-            render(clip, i)
-            rendered += 1
+            return "ok", run()
         except StorageFull as e:
-            # keep what was saved; the rest can't fit
-            for rest in clips[i:]:
+            stopped = e
+            for rest in clips[i:]:  # keep what was saved; the rest can't fit
                 deps.db.update("clips", rest["id"], {"status": "failed", "error": str(e)})
-            if rendered + already_ready == 0:
-                raise
-            break
+            return "stop", None
         except Exception as e:  # noqa: BLE001 - one bad clip shouldn't lose the others
-            log.error("clip %s failed: %s", clip["id"], e)
-            deps.db.update("clips", clip["id"], {"status": "failed", "error": str(e)[:500]})
+            log.error("clip %s failed: %s", clips[i]["id"], e)
+            deps.db.update("clips", clips[i]["id"], {"status": "failed", "error": str(e)[:500]})
+            return "failed", None
+
+    def finish_pending() -> bool:
+        """Waits for the clip uploading in the background; False when the run must stop."""
+        nonlocal pending, rendered
+        if pending is None:
+            return True
+        j, fut = pending
+        pending = None
+        status, _ = attempt(j, fut.result)
+        rendered += status == "ok"
+        return status != "stop"
+
+    try:
+        for i, clip in enumerate(clips):
+            ctx.report(lo + int((hi - lo) * i / max(1, len(clips))), f"Rendering clip {i + 1} of {len(clips)}")
+            status, save = attempt(i, lambda: render(clip, i))
+            if status == "stop" or not finish_pending():
+                break
+            if status == "ok" and callable(save):
+                pending = (i, uploads.submit(save))
+            elif status == "ok":
+                rendered += 1
+        finish_pending()
+    finally:
+        uploads.shutdown(wait=True)
+    if stopped is not None and rendered + already_ready == 0:
+        raise stopped
     if rendered + already_ready == 0:
         raise RuntimeError("None of the clips could be rendered. See the clip errors for details.")
     return rendered, len(clips) - rendered
@@ -137,7 +185,7 @@ def analyze_local(deps: Deps, ctx: JobContext, owner: str, project_id: str, asse
     clips = [new_clip(deps, owner, project_id, asset_id, m) for m in moments]
     words = transcript.words if settings.get("subtitles") else None
     style = settings.get("caption_style")
-    rendered, failed = render_clips(deps, ctx, clips, lambda clip, _i: _render_one(deps, ctx, clip, src, info, aspect, words, style), (65, 95))
+    rendered, failed = render_clips(deps, ctx, clips, lambda clip, _i: _render_one(deps, ctx, clip, src, info, aspect, words, style, defer=True), (65, 95))
     save_clipper_settings(deps, project_id, settings)
     return {"clips": rendered, "failed": failed, "duration": info.duration}
 

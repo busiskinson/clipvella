@@ -133,7 +133,7 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
             info = ffmpeg.MediaInfo(float(clip["end_s"]) - float(clip["start_s"]), stream["width"], stream["height"], True)
             try:
                 return _render_one(deps, ctx, clip, stream["video"], info, aspect, words, style,
-                                   audio=stream["audio"], headers=stream["headers"], fps=CLIP_FPS)
+                                   audio=stream["audio"], headers=stream["headers"], fps=CLIP_FPS, defer=True)
             except RuntimeError as e:
                 if "FFmpeg failed" not in str(e):
                     raise
@@ -153,7 +153,7 @@ def _run_long(job: dict, ctx: JobContext, deps: Deps, owner: str, project_id: st
             src, offset = full["path"], 0.0
         ctx.report(60 + int(35 * (i + 0.5) / max(1, len(todo))), f"Rendering clip {i + 1} of {len(todo)}")
         try:
-            _render_one(deps, ctx, clip, src, ffmpeg.probe(src), aspect, words, style, src_offset=offset, fps=CLIP_FPS)
+            return _render_one(deps, ctx, clip, src, ffmpeg.probe(src), aspect, words, style, src_offset=offset, fps=CLIP_FPS, defer=True)
         finally:
             if src != full.get("path"):
                 src.unlink(missing_ok=True)
