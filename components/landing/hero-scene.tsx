@@ -3,10 +3,11 @@
 import { useMemo, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
+import { cardTexture, HERO_CARDS } from "./hero-cards";
 
 /*
  * Concept A in real 3D: a curved film strip of video frames scrolls sideways, a glowing scanner line "cuts" it,
- * and vertical captioned clips pop out of the strip and fly toward the viewer.
+ * and vertical clips (real Clipvella clip frames and original stream-style cards) fly toward the viewer.
  */
 
 const FRAME_COUNT = 14;
@@ -14,11 +15,6 @@ const FRAME_W = 1.05;
 const FRAME_GAP = 0.12;
 const STRIP_SPEED = 0.35; // world units per second
 const CLIP_CYCLE = 4.5; // seconds per clip flight
-const CAPTIONS: [string, string][] = [
-  ["WAIT FOR", "IT"],
-  ["BEST", "MOMENT"],
-  ["NO", "WAY"],
-];
 const CLIP_TARGET_X = [1.35, -1.25, 0.15];
 
 function headingFont() {
@@ -64,55 +60,6 @@ function frameTexture(variant: number) {
     r.addColorStop(1, "rgba(196,181,253,0)");
     ctx.fillStyle = r;
     ctx.fillRect(0, 0, 256, 192);
-  });
-}
-
-function clipTexture(lead: string, em: string, font: string) {
-  return canvasTexture(360, 640, (ctx) => {
-    roundRect(ctx, 3, 3, 354, 634, 48);
-    ctx.save();
-    ctx.clip();
-    const g = ctx.createLinearGradient(0, 0, 360, 640);
-    g.addColorStop(0, "#2a1d55");
-    g.addColorStop(0.6, "#0f1a33");
-    g.addColorStop(1, "#0b2a3d");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 360, 640);
-    const r = ctx.createRadialGradient(180, 220, 10, 180, 220, 230);
-    r.addColorStop(0, "rgba(139,92,246,0.55)");
-    r.addColorStop(1, "rgba(139,92,246,0)");
-    ctx.fillStyle = r;
-    ctx.fillRect(0, 0, 360, 640);
-    ctx.restore();
-    roundRect(ctx, 3, 3, 354, 634, 48);
-    ctx.strokeStyle = "rgba(255,255,255,0.28)";
-    ctx.lineWidth = 4;
-    ctx.stroke();
-    // caption: white lead word(s) + lavender highlight, like Clipvella's karaoke captions
-    ctx.font = `700 50px ${font}`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "alphabetic";
-    ctx.shadowColor = "rgba(0,0,0,0.8)";
-    ctx.shadowBlur = 8;
-    const text = `${lead} `;
-    const wLead = ctx.measureText(text).width;
-    const wEm = ctx.measureText(em).width;
-    const x0 = (360 - wLead - wEm) / 2;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(text, x0, 540);
-    ctx.fillStyle = "#c4b5fd";
-    ctx.fillText(em, x0 + wLead, 540);
-    ctx.shadowBlur = 0;
-    // progress bar
-    roundRect(ctx, 30, 590, 300, 8, 4);
-    ctx.fillStyle = "rgba(255,255,255,0.15)";
-    ctx.fill();
-    const pg = ctx.createLinearGradient(30, 0, 330, 0);
-    pg.addColorStop(0, "#8b5cf6");
-    pg.addColorStop(1, "#38bdf8");
-    roundRect(ctx, 30, 590, 160, 8, 4);
-    ctx.fillStyle = pg;
-    ctx.fill();
   });
 }
 
@@ -195,13 +142,21 @@ function Scanner() {
   );
 }
 
-function Clip({ index, texture }: { index: number; texture: THREE.Texture }) {
+/** One of three flying cards; each flight shows the next picture in HERO_CARDS. */
+function Clip({ index, textures }: { index: number; textures: THREE.Texture[] }) {
   const mesh = useRef<THREE.Mesh>(null);
   const mat = useRef<THREE.MeshBasicMaterial>(null);
   useFrame(({ clock }) => {
     const m = mesh.current;
     if (!m || !mat.current) return;
-    const t = ((clock.elapsedTime + index * (CLIP_CYCLE / 3)) % CLIP_CYCLE) / CLIP_CYCLE;
+    const time = clock.elapsedTime + index * (CLIP_CYCLE / 3);
+    const flight = Math.floor(time / CLIP_CYCLE);
+    const tex = textures[(flight * 3 + index) % textures.length];
+    if (mat.current.map !== tex) {
+      mat.current.map = tex;
+      mat.current.needsUpdate = true;
+    }
+    const t = (time % CLIP_CYCLE) / CLIP_CYCLE;
     const e = 1 - Math.pow(1 - t, 3);
     m.position.set(CLIP_TARGET_X[index] * e, 0.55 - 0.75 * e, stripZ(0) + 0.05 + 1.7 * e);
     m.scale.setScalar(0.45 + 0.55 * e);
@@ -212,7 +167,7 @@ function Clip({ index, texture }: { index: number; texture: THREE.Texture }) {
   return (
     <mesh ref={mesh}>
       <planeGeometry args={[0.9, 1.6]} />
-      <meshBasicMaterial ref={mat} map={texture} transparent depthWrite={false} toneMapped={false} />
+      <meshBasicMaterial ref={mat} map={textures[index]} transparent depthWrite={false} toneMapped={false} />
     </mesh>
   );
 }
@@ -222,7 +177,7 @@ function World() {
   const { viewport } = useThree();
   const clipTextures = useMemo(() => {
     const font = headingFont();
-    return CAPTIONS.map(([lead, em]) => clipTexture(lead, em, font));
+    return HERO_CARDS.map((card) => cardTexture(card, font));
   }, []);
   // Wide screens: scene sits to the right of the copy. Phones: centred lower, behind the copy.
   const wide = viewport.aspect > 1.1;
@@ -242,8 +197,8 @@ function World() {
     <group ref={group} position={[baseX, baseY, 0]} scale={scale} rotation={[0.2, -0.38, 0]}>
       <FilmStrip />
       <Scanner />
-      {clipTextures.map((tex, i) => (
-        <Clip key={i} index={i} texture={tex} />
+      {[0, 1, 2].map((i) => (
+        <Clip key={i} index={i} textures={clipTextures} />
       ))}
     </group>
   );

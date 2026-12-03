@@ -117,7 +117,14 @@ const CSS = `
   inset: 0;
   background: radial-gradient(70% 45% at 50% 35%, rgb(139 92 246 / 0.45), transparent 70%);
 }
+.hc-p1 {
+  background: url(/showcase/clip-1.jpg) center / cover;
+}
+.hc-p3 {
+  background: url(/showcase/clip-2.jpg) center / cover;
+}
 .hc-p2 {
+  background: linear-gradient(180deg, #1e0b3d, #7c1d6f 45%, #f97316 62%, #120a24 63%, #0a0614);
   --dx: -220px;
   animation-delay: 1.5s;
 }
