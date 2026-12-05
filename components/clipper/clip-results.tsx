@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Copy, Download, Flame, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Copy, Download, Flame, Loader2, RefreshCw, Type } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +10,8 @@ import { JobProgress } from "@/components/common/job-progress";
 import { updateClip, type ClipView } from "@/lib/data/clips";
 import { createJob, useJob } from "@/lib/data/jobs";
 import { getSignedUrl } from "@/lib/data/projects";
-import type { AspectRatio } from "@/lib/types";
+import type { AspectRatio, CaptionStyle } from "@/lib/types";
+import { CaptionEditor, type ApplyScope } from "./caption-editor";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -28,13 +29,36 @@ export function ClipResults({
   subtitles,
   captionStyle,
   loading,
+  onSaveCaptionStyle,
 }: {
   clips: ClipView[];
   aspect: AspectRatio;
   subtitles: boolean;
-  captionStyle: Record<string, unknown> | null;
+  captionStyle: Partial<CaptionStyle> | null;
   loading: boolean;
+  /** remembers the style on the project, so later renders (new times) keep it */
+  onSaveCaptionStyle: (style: CaptionStyle) => Promise<void>;
 }) {
+  // render jobs started from this list, by clip id (one card, or every card for "Apply to all")
+  const [jobIds, setJobIds] = useState<Record<string, string>>({});
+  const setJobId = (clipId: string, jobId: string) => setJobIds((m) => ({ ...m, [clipId]: jobId }));
+
+  const applyCaptions = async (style: CaptionStyle, scope: ApplyScope, from: ClipView) => {
+    const targets = scope === "all" ? clips.filter((c) => c.output_asset_id) : [from];
+    try {
+      for (const c of targets) {
+        const res = await createJob("render_clip", { clip_id: c.id, start_s: c.start_s, end_s: c.end_s, subtitles: true, caption_style: style });
+        if (!res.ok) throw new Error(res.message);
+        setJobId(c.id, res.job.id);
+      }
+      await onSaveCaptionStyle(style);
+      toast.success(targets.length > 1 ? `Re-rendering ${targets.length} clips with the new captions` : "Re-rendering the clip with the new captions");
+    } catch (err) {
+      toast.error("Couldn't apply the caption style", { description: err instanceof Error ? err.message : undefined });
+      throw err;
+    }
+  };
+
   if (loading && clips.length === 0) return null;
   if (clips.length === 0) return null;
   const wide = aspect === "16:9";
@@ -52,7 +76,16 @@ export function ClipResults({
       <ul className={cn("grid gap-4", wide ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3")}>
         {clips.map((clip, i) => (
           <motion.li key={clip.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: i * 0.04 }}>
-            <ClipCard clip={clip} aspect={aspect} subtitles={subtitles} captionStyle={captionStyle} />
+            <ClipCard
+              clip={clip}
+              aspect={aspect}
+              subtitles={subtitles}
+              captionStyle={captionStyle}
+              clipCount={clips.filter((c) => c.output_asset_id).length}
+              jobId={jobIds[clip.id] ?? null}
+              onJob={(id) => setJobId(clip.id, id)}
+              onApplyCaptions={(style, scope) => applyCaptions(style, scope, clip)}
+            />
           </motion.li>
         ))}
       </ul>
@@ -60,11 +93,29 @@ export function ClipResults({
   );
 }
 
-function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; aspect: AspectRatio; subtitles: boolean; captionStyle: Record<string, unknown> | null }) {
+function ClipCard({
+  clip,
+  aspect,
+  subtitles,
+  captionStyle,
+  clipCount,
+  jobId,
+  onJob,
+  onApplyCaptions,
+}: {
+  clip: ClipView;
+  aspect: AspectRatio;
+  subtitles: boolean;
+  captionStyle: Partial<CaptionStyle> | null;
+  clipCount: number;
+  jobId: string | null;
+  onJob: (jobId: string) => void;
+  onApplyCaptions: (style: CaptionStyle, scope: ApplyScope) => Promise<void>;
+}) {
+  const [editingCaptions, setEditingCaptions] = useState(false);
   const [title, setTitle] = useState(clip.title);
   const [start, setStart] = useState(String(clip.start_s));
   const [end, setEnd] = useState(String(clip.end_s));
-  const [jobId, setJobId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const job = useJob(jobId);
   const rendering = clip.status === "pending" || clip.status === "rendering" || (job && (job.status === "queued" || job.status === "running"));
@@ -84,7 +135,7 @@ function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; a
         // new times are applied by the worker only if the re-render succeeds
         const res = await createJob("render_clip", { clip_id: clip.id, start_s: s, end_s: e, subtitles, caption_style: captionStyle });
         if (!res.ok) throw new Error(res.message);
-        setJobId(res.job.id);
+        onJob(res.job.id);
       } else toast.success("Clip saved");
     } catch (err) {
       toast.error("Couldn't save the clip", { description: err instanceof Error ? err.message : undefined });
@@ -182,11 +233,26 @@ function ClipCard({ clip, aspect, subtitles, captionStyle }: { clip: ClipView; a
           <Button size="sm" variant="glass" onClick={() => void download()} disabled={!clip.video || !!rendering}>
             <Download aria-hidden /> Download
           </Button>
+          <Button size="sm" variant="glass" onClick={() => setEditingCaptions(true)} disabled={!clip.output_asset_id || !!rendering}>
+            <Type aria-hidden /> Captions
+          </Button>
           <Button size="icon-sm" variant="ghost" aria-label="Copy title, description and hashtags" onClick={() => void copyMeta()}>
             <Copy aria-hidden />
           </Button>
         </div>
       </div>
+      {editingCaptions && (
+        <CaptionEditor
+          open
+          onOpenChange={setEditingCaptions}
+          title={title}
+          thumbUrl={clip.thumbUrl}
+          aspect={aspect}
+          initialStyle={captionStyle}
+          clipCount={clipCount}
+          onApply={onApplyCaptions}
+        />
+      )}
     </article>
   );
 }

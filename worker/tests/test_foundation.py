@@ -6,7 +6,7 @@ from clipvella_worker.ai.base import Word
 from clipvella_worker.ai.groq_whisper import merge_chunks
 from clipvella_worker.config import MissingConfig, require
 from clipvella_worker.loop import process_one
-from clipvella_worker.media.ffmpeg import cut_clip_args
+from clipvella_worker.media.ffmpeg import FONTS_DIR, cut_clip_args, stage_fonts
 
 
 def test_chunk_offsets_and_overlap_dedup():
@@ -36,9 +36,21 @@ def test_cut_clip_args_landscape_from_vertical_crops_height():
     assert args[args.index("-vf") + 1].startswith("crop=iw:iw*9/16,scale=1920:1080")
 
 
-def test_cut_clip_args_burns_subtitles_by_file_name():
+def test_cut_clip_args_burns_subtitles_by_file_name_with_bundled_fonts():
     args = cut_clip_args(Path("src.mp4"), Path("out.mp4"), 0, 5, "1:1", src_w=1000, src_h=1000, subtitles=Path("C:/tmp/job/subs.ass"))
-    assert args[args.index("-vf") + 1].endswith(",subtitles=subs.ass")
+    assert args[args.index("-vf") + 1].endswith(",subtitles=subs.ass:fontsdir=fonts")
+
+
+def test_bundled_caption_fonts_exist_for_every_family():
+    names = {p.name for p in FONTS_DIR.glob("*.ttf")}
+    for family in ["Montserrat", "Poppins", "BebasNeue", "Roboto", "Anton", "Oswald"]:
+        assert any(n.startswith(f"{family}-") for n in names), family
+
+
+def test_stage_fonts_copies_fonts_next_to_the_subtitles(tmp_path):
+    stage_fonts(tmp_path)
+    stage_fonts(tmp_path)  # second call is a no-op
+    assert (tmp_path / "fonts" / "Anton-400.ttf").is_file()
 
 
 def test_missing_key_message(monkeypatch):

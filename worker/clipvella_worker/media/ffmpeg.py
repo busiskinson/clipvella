@@ -32,6 +32,22 @@ def ffprobe_bin() -> str:
     return _find("ffprobe")
 
 
+# Caption fonts bundled with the worker (Google Fonts, SIL Open Font License 1.1), so burned-in captions
+# use the font picked in the app even when it isn't installed on this PC.
+FONTS_DIR = Path(__file__).resolve().parent.parent / "fonts"
+
+
+def stage_fonts(workdir: Path) -> Path:
+    """Copies the bundled fonts into workdir/fonts, where the subtitles filter's relative fontsdir finds them."""
+    dst = workdir / "fonts"
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in FONTS_DIR.glob("*.ttf"):
+        target = dst / f.name
+        if not target.exists():
+            shutil.copyfile(f, target)
+    return dst
+
+
 def run(args: list[str], cwd: Path | None = None) -> None:
     proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
@@ -141,8 +157,9 @@ def cut_clip_args(
     if fps:
         vf = f"fps='min({fps},source_fps)'," + vf
     if subtitles is not None:
-        # referenced by bare file name; run() is called with cwd=subtitles.parent (avoids Windows path escaping)
-        vf += f",subtitles={subtitles.name}"
+        # referenced by bare file name; run() is called with cwd=subtitles.parent (avoids Windows path escaping).
+        # cut_clip stages the bundled fonts in subtitles.parent/fonts first.
+        vf += f",subtitles={subtitles.name}:fontsdir=fonts"
     cap = video_kbps_cap(end - start, max_mb)
     head = ["-headers", headers] if headers else []
     inputs = [*head, "-ss", f"{start:.3f}", "-i", str(src)]
@@ -166,6 +183,8 @@ def cut_clip(
 ) -> Path:
     src = src.resolve() if isinstance(src, Path) else src
     encoder = h264_encoder()
+    if subtitles is not None:
+        stage_fonts(subtitles.parent)
     args = cut_clip_args(src, dst.resolve(), start, end, aspect, info.width, info.height, subtitles, max_mb, audio, headers, fps, encoder)
     args[0] = ffmpeg_bin()
     try:

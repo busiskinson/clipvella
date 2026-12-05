@@ -9,8 +9,9 @@ from .ai.base import Word
 MAX_CHARS = 42
 MAX_DURATION = 3.5
 MAX_GAP = 1.0
+WEIGHT_NAMES = {600: "SemiBold", 800: "ExtraBold"}
 
-FONT_FALLBACK = "Arial"  # used by libass when the chosen Google font isn't installed on the worker
+FONT_FALLBACK = "Arial"  # used by libass when the chosen font is neither bundled (clipvella_worker/fonts) nor installed
 
 
 def lines_from_words(words: list[Word], max_chars: int = MAX_CHARS, max_dur: float = MAX_DURATION, max_gap: float = MAX_GAP) -> list[dict[str, Any]]:
@@ -77,7 +78,15 @@ def to_ass(words: list[Word], style: dict[str, Any] | None, width: int, height: 
     align = {"top": 8, "middle": 5, "bottom": 2}.get(position, 2)
     align += {"left": -1, "right": 1}.get(st.get("align", "center"), 0)
     margin_v = int(height * (0.12 if position != "middle" else 0) + height * float(st.get("offsetY", 0)) / 100 * (-1 if position == "bottom" else 1))
-    bold = -1 if int(st.get("fontWeight", 800)) >= 600 else 0
+    weight = int(st.get("fontWeight", 800))
+    font = st.get("font", FONT_FALLBACK)
+    # The Bold flag only selects 700. SemiBold/ExtraBold files carry their weight in the family name
+    # (e.g. "Montserrat ExtraBold"), so name them to get the exact bundled file.
+    named = WEIGHT_NAMES.get(weight)
+    if named:
+        font, bold = f"{font} {named}", 0
+    else:
+        bold = -1 if weight >= 600 else 0
     primary, secondary = (high_c, text_c) if karaoke else (text_c, text_c)
 
     header = f"""[Script Info]
@@ -89,7 +98,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{st.get("font", FONT_FALLBACK)},{size},{primary},{secondary},{outline_c},{back_c},{bold},0,0,0,100,100,0,0,{border_style},{float(st.get("outlineWidth", 3)) * scale:.1f},{float(st.get("shadowBlur", 8)) / 4 * scale:.1f},{align},{int(60 * scale)},{int(60 * scale)},{max(0, margin_v)},1
+Style: Default,{font},{size},{primary},{secondary},{outline_c},{back_c},{bold},0,0,0,100,100,0,0,{border_style},{float(st.get("outlineWidth", 3)) * scale:.1f},{float(st.get("shadowBlur", 8)) / 4 * scale:.1f},{align},{int(60 * scale)},{int(60 * scale)},{max(0, margin_v)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

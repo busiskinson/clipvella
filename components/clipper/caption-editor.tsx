@@ -1,0 +1,206 @@
+"use client";
+
+import { useState } from "react";
+import { Loader2, Type } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { ColorField, Segmented, SliderField } from "@/components/common/fields";
+import { CAPTION_TEMPLATES } from "@/lib/sample-data";
+import { CAPTION_FONTS, CAPTION_FONTS_CSS, WEIGHT_LABEL, captionPreviewCss, captionSample, normalizeCaptionStyle } from "@/lib/caption-style";
+import type { AspectRatio, CaptionFont, CaptionPosition, CaptionStyle } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const ASPECT_CLASS: Record<AspectRatio, string> = { "9:16": "aspect-[9/16]", "1:1": "aspect-square", "4:5": "aspect-[4/5]", "16:9": "aspect-video" };
+const POSITION_CLASS: Record<CaptionPosition, string> = { top: "top-[12%]", middle: "top-1/2 -translate-y-1/2", bottom: "bottom-[12%]" };
+
+export type ApplyScope = "clip" | "all";
+
+/**
+ * Caption look for burned-in captions: a live sample over the clip's frame while editing, then Apply asks the
+ * worker to re-render with the new style (captions are part of the video, so changing them needs a render).
+ */
+export function CaptionEditor({
+  open,
+  onOpenChange,
+  title,
+  thumbUrl,
+  aspect,
+  initialStyle,
+  clipCount,
+  onApply,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  thumbUrl: string | null;
+  aspect: AspectRatio;
+  initialStyle: Partial<CaptionStyle> | null;
+  clipCount: number;
+  onApply: (style: CaptionStyle, scope: ApplyScope) => Promise<void>;
+}) {
+  const [style, setStyle] = useState<CaptionStyle>(() => normalizeCaptionStyle(initialStyle));
+  const [applying, setApplying] = useState<ApplyScope | null>(null);
+  const set = (patch: Partial<CaptionStyle>) => setStyle((s) => normalizeCaptionStyle({ ...s, ...patch }));
+  const weights = CAPTION_FONTS.find((f) => f.name === style.font)?.weights ?? [400];
+  const words = captionSample(title, style.wordsPerLine);
+  const highlight = style.highlightMode === "karaoke" || style.highlightMode === "word-pop";
+
+  const apply = async (scope: ApplyScope) => {
+    setApplying(scope);
+    try {
+      await onApply(style, scope);
+      onOpenChange(false);
+    } finally {
+      setApplying(null);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !applying && onOpenChange(o)}>
+      <DialogContent className="glass-strong max-h-[92svh] overflow-y-auto sm:max-w-4xl">
+        {/* React 19 hoists this into <head>; it loads the caption fonts for the preview only */}
+        <link rel="stylesheet" href={CAPTION_FONTS_CSS} precedence="default" />
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-heading text-lg">
+            <Type aria-hidden className="size-4 text-lavender" /> Caption style
+          </DialogTitle>
+          <DialogDescription>
+            The preview shows sample words from the title. Apply re-renders the clip on your PC&apos;s worker with its spoken words in this style.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+          <div
+            className={cn("relative mx-auto w-full overflow-hidden rounded-xl bg-black [container-type:inline-size]", ASPECT_CLASS[aspect], aspect === "9:16" && "max-h-[60svh] w-auto")}
+            aria-label="Caption preview"
+            role="img"
+          >
+            {thumbUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- signed Supabase URL
+              <img src={thumbUrl} alt="" className="absolute inset-0 size-full object-cover" />
+            )}
+            <div className={cn("absolute inset-x-[5.5%] flex", POSITION_CLASS[style.position], style.align === "left" ? "justify-start" : style.align === "right" ? "justify-end" : "justify-center")}>
+              <p style={captionPreviewCss(style)} className="max-w-full break-words">
+                {words.map((w, i) => (
+                  <span key={i} style={highlight && i === 1 ? { color: style.highlightColor } : undefined}>
+                    {i > 0 ? " " : ""}
+                    {w}
+                  </span>
+                ))}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid content-start gap-5">
+            <div className="grid gap-2">
+              <span className="text-sm text-muted-foreground">Template</span>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {CAPTION_TEMPLATES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setStyle(normalizeCaptionStyle({ ...style, ...t.style }))}
+                    className="min-h-11 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-left text-xs transition-colors duration-200 hover:border-violet/40 focus-visible:outline-2 focus-visible:outline-violet"
+                  >
+                    <span className="block font-medium text-foreground" style={{ fontFamily: `"${t.style.font}", sans-serif` }}>
+                      {t.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label className="text-sm text-muted-foreground">Font</Label>
+                <Select value={style.font} onValueChange={(font) => set({ font: font as CaptionFont })}>
+                  <SelectTrigger aria-label="Font" className="h-10 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CAPTION_FONTS.map((f) => (
+                      <SelectItem key={f.name} value={f.name}>
+                        <span style={{ fontFamily: `"${f.name}", sans-serif` }}>{f.name}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label className="text-sm text-muted-foreground">Weight</Label>
+                <Select value={String(style.fontWeight)} onValueChange={(w) => set({ fontWeight: Number(w) as CaptionStyle["fontWeight"] })} disabled={weights.length < 2}>
+                  <SelectTrigger aria-label="Font weight" className="h-10 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {weights.map((w) => (
+                      <SelectItem key={w} value={String(w)}>
+                        {WEIGHT_LABEL[w]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <SliderField label="Size" value={style.fontSize} min={40} max={120} onChange={(fontSize) => set({ fontSize })} />
+            <SliderField label="Words per line" value={style.wordsPerLine} min={2} max={8} onChange={(wordsPerLine) => set({ wordsPerLine })} />
+
+            <div className="grid gap-2">
+              <span className="text-sm text-muted-foreground">Position</span>
+              <Segmented
+                label="Caption position"
+                value={style.position}
+                onChange={(position) => set({ position })}
+                options={[
+                  { value: "top", label: "Top" },
+                  { value: "middle", label: "Middle" },
+                  { value: "bottom", label: "Bottom" },
+                ]}
+              />
+            </div>
+
+            <div className="grid gap-3">
+              <ColorField label="Text colour" value={style.textColor} onChange={(textColor) => set({ textColor })} />
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="ce-highlight" className="text-sm text-muted-foreground">
+                  Highlight the spoken word
+                </Label>
+                <Switch id="ce-highlight" checked={highlight} onCheckedChange={(on) => set({ highlightMode: on ? "karaoke" : "none" })} />
+              </div>
+              {highlight && <ColorField label="Highlight colour" value={style.highlightColor} onChange={(highlightColor) => set({ highlightColor })} />}
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="ce-upper" className="text-sm text-muted-foreground">
+                  All caps
+                </Label>
+                <Switch id="ce-upper" checked={style.uppercase} onCheckedChange={(uppercase) => set({ uppercase })} />
+              </div>
+            </div>
+
+            <SliderField label="Outline" value={style.outlineWidth} min={0} max={8} onChange={(outlineWidth) => set({ outlineWidth })} />
+            {style.outlineWidth > 0 && <ColorField label="Outline colour" value={style.outlineColor} onChange={(outlineColor) => set({ outlineColor })} />}
+            <SliderField label="Background box" value={style.bgOpacity} min={0} max={100} step={5} format={(v) => (v ? `${v}%` : "Off")} onChange={(bgOpacity) => set({ bgOpacity })} />
+            {style.bgOpacity > 0 && <ColorField label="Box colour" value={style.bgColor} onChange={(bgColor) => set({ bgColor })} />}
+          </div>
+        </div>
+
+        <DialogFooter className="gap-2 sm:items-center">
+          <p className="mr-auto text-xs text-muted-foreground">Re-rendering takes a few minutes per clip. Keep the worker running.</p>
+          {clipCount > 1 && (
+            <Button type="button" variant="glass" onClick={() => void apply("all")} disabled={!!applying}>
+              {applying === "all" && <Loader2 aria-hidden className="animate-spin" />}
+              Apply to all {clipCount} clips
+            </Button>
+          )}
+          <Button type="button" onClick={() => void apply("clip")} disabled={!!applying}>
+            {applying === "clip" && <Loader2 aria-hidden className="animate-spin" />}
+            Apply to this clip
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

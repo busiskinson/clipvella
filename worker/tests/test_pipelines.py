@@ -336,3 +336,14 @@ def test_storage_full_mid_run_keeps_saved_clips(tmp_path, test_video, monkeypatc
     assert statuses == [("A", "ready"), ("B", "ready"), ("C", "failed")]
     failed = [c for c in db.tables["clips"].values() if c["status"] == "failed"][0]
     assert failed["error"] == "Storage is full — delete old projects to save more clips"
+
+
+def test_saved_clipper_settings_keep_the_caption_style():
+    class Db:
+        def update(self, table, row_id, patch):
+            self.saved = (table, row_id, patch)
+
+    db = Db()
+    style = {"font": "Anton", "fontWeight": 400}
+    clips.save_clipper_settings(Deps(db=db, storage=None, transcriber=None, highlights=None), "p1", {"aspect": "9:16", "count": 3, "subtitles": True, "caption_style": style})
+    assert db.saved[2]["settings"]["clipper"]["caption_style"] == style

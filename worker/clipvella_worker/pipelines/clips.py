@@ -199,7 +199,11 @@ def new_clip(deps: Deps, owner: str, project_id: str, source_asset_id: str, m) -
 
 
 def save_clipper_settings(deps: Deps, project_id: str, settings: dict, extra: dict | None = None) -> None:
-    clipper = {"aspect": settings["aspect"], "length": settings.get("length"), "count": int(settings["count"]), "subtitles": bool(settings.get("subtitles"))}
+    clipper = {
+        "aspect": settings["aspect"], "length": settings.get("length"), "count": int(settings["count"]), "subtitles": bool(settings.get("subtitles")),
+        # the app's clip caption editor starts from this style
+        "caption_style": settings.get("caption_style"),
+    }
     deps.db.update("projects", project_id, {"status": "ready", "settings": {"clipper": clipper}, **(extra or {})})
 
 

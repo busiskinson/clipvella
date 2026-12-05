@@ -29,3 +29,13 @@ def test_ass_contains_karaoke_tags_when_enabled():
     ass = to_ass(words, {"font": "Montserrat", "highlightMode": "karaoke"}, 1080, 1920)
     assert "PlayResX: 1080" in ass and "PlayResY: 1920" in ass
     assert r"{\k50}hi" in ass and r"{\k50}you" in ass
+
+
+def test_ass_names_the_exact_weight_file_for_semibold_and_extrabold():
+    words = [Word("hello", 0.0, 0.4), Word("world", 0.5, 0.9)]
+    heavy = to_ass(words, {"font": "Montserrat", "fontWeight": 800}, 1080, 1920)
+    assert "Style: Default,Montserrat ExtraBold," in heavy
+    semi = to_ass(words, {"font": "Roboto", "fontWeight": 600}, 1080, 1920)
+    assert "Style: Default,Roboto SemiBold," in semi
+    bold = to_ass(words, {"font": "Montserrat", "fontWeight": 700}, 1080, 1920)
+    assert "Style: Default,Montserrat," in bold

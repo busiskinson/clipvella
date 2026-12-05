@@ -15,7 +15,8 @@ import { listClips, useClipsRealtime } from "@/lib/data/clips";
 import { useQuery } from "@/lib/data/use-query";
 import { uploadVideo } from "@/lib/upload";
 import { CAPTION_TEMPLATES, DEFAULT_CAPTION_STYLE } from "@/lib/sample-data";
-import type { AspectRatio } from "@/lib/types";
+import type { AspectRatio, CaptionStyle } from "@/lib/types";
+import type { Json } from "@/lib/database.types";
 import { aspectFromSize } from "@/components/common/media";
 import { SourcePanel } from "./source-panel";
 import { ClipSettings } from "./clip-settings";
@@ -192,6 +193,18 @@ export function ClipperWorkspace() {
     if (res.reused) toast.info("This video is already being processed");
   };
 
+  // the caption style last used on this project (set by generation or the clip caption editor) wins over the panel template
+  const savedCaptionStyle = ((project?.settings as { clipper?: { caption_style?: Partial<CaptionStyle> | null } } | null)?.clipper?.caption_style) ?? null;
+  const clipCaptionStyle = savedCaptionStyle ?? (settings.autoSubtitles ? captionStyle() : null);
+  const saveCaptionStyle = async (style: CaptionStyle) => {
+    if (!project) return;
+    const prev = (project.settings ?? {}) as { [key: string]: Json | undefined };
+    const clipper = (prev.clipper ?? {}) as { [key: string]: Json | undefined };
+    const next = { ...prev, clipper: { ...clipper, caption_style: style as unknown as Json, subtitles: true } };
+    await updateProject(project.id, { settings: next }, { silent: true });
+    setLoaded((l) => (l.id === project.id && l.project ? { ...l, project: { ...l.project, settings: next } } : l));
+  };
+
   const busy = !!job && (job.status === "queued" || job.status === "running");
   const clips = clipsQuery.data ?? [];
   const aspect = (((project?.settings as { clipper?: { aspect?: string } } | null)?.clipper?.aspect as AspectRatio | undefined) ?? settings.aspect) as AspectRatio;
@@ -230,7 +243,14 @@ export function ClipperWorkspace() {
             <JobProgress job={job} onRetry={() => void generate()} className="border-0 bg-transparent p-0" />
           </GlassCard>
         )}
-        <ClipResults clips={clips} aspect={aspect} subtitles={settings.autoSubtitles} captionStyle={settings.autoSubtitles ? captionStyle() : null} loading={clipsQuery.loading} />
+        <ClipResults
+          clips={clips}
+          aspect={aspect}
+          subtitles={!!savedCaptionStyle || settings.autoSubtitles}
+          captionStyle={clipCaptionStyle}
+          loading={clipsQuery.loading}
+          onSaveCaptionStyle={saveCaptionStyle}
+        />
       </div>
       <div className="min-w-0 xl:sticky xl:top-22 xl:self-start">
         <ClipSettings
