@@ -100,13 +100,6 @@ export interface CaptionWord {
   end: number;
 }
 
-export interface Caption {
-  id: string;
-  start: number;
-  end: number;
-  text: string;
-}
-
 export type CaptionFont =
   | "Montserrat"
   | "Poppins"

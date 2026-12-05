@@ -3,7 +3,7 @@
  * worker (worker/clipvella_worker/fonts), so the burned-in captions use the same font as the preview.
  */
 import type { CSSProperties } from "react";
-import type { CaptionFont, CaptionStyle } from "@/lib/types";
+import type { CaptionAnimation, CaptionFont, CaptionStyle, HighlightMode } from "@/lib/types";
 import { DEFAULT_CAPTION_STYLE } from "@/lib/sample-data";
 
 type Weight = CaptionStyle["fontWeight"];
@@ -82,3 +82,30 @@ export function captionPreviewCss(s: CaptionStyle): CSSProperties {
     borderRadius: s.bgOpacity > 0 ? cq(10) : undefined,
   };
 }
+
+/** How word `i` looks in the preview while word `active` is being spoken, matching the worker's ASS output. */
+export function previewWord(i: number, active: number, mode: HighlightMode, animation: CaptionAnimation) {
+  const spoken = i === active;
+  return {
+    hidden: animation === "typewriter" && i > active,
+    highlight: mode === "karaoke" ? i <= active : (mode === "word-pop" || mode === "underline") && spoken,
+    pop: mode === "word-pop" && spoken,
+    underline: mode === "underline" && spoken,
+  };
+}
+
+export const HIGHLIGHT_OPTIONS: { value: HighlightMode; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "karaoke", label: "Karaoke" },
+  { value: "word-pop", label: "Word pop" },
+  { value: "underline", label: "Underline" },
+];
+
+export const ANIMATION_OPTIONS: { value: CaptionAnimation; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "fade", label: "Fade" },
+  { value: "pop", label: "Pop" },
+  { value: "bounce", label: "Bounce" },
+  { value: "slide-up", label: "Slide up" },
+  { value: "typewriter", label: "Typewriter" },
+];

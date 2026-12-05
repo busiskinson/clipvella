@@ -8,14 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Segmented } from "@/components/common/fields";
 import { useProjects } from "@/lib/data/hooks";
 import { deleteProject, duplicateProject, renameProject } from "@/lib/data/projects";
 import { useUIStore } from "@/stores/ui-store";
-import type { Project, ProjectKind } from "@/lib/types";
+import type { Project } from "@/lib/types";
 import { ProjectCard } from "./project-card";
 
-type KindFilter = "all" | ProjectKind;
 type SortKey = "recent" | "name" | "duration";
 
 export function ProjectsView() {
@@ -28,7 +26,6 @@ export function ProjectsView() {
   const setNewProject = useUIStore((s) => s.setNewProject);
 
   const [query, setQuery] = useState("");
-  const [kind, setKind] = useState<KindFilter>("all");
   const [sort, setSort] = useState<SortKey>("recent");
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -37,11 +34,11 @@ export function ProjectsView() {
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
     return projects
-      .filter((p) => (kind === "all" || p.kind === kind) && (!q || p.name.toLowerCase().includes(q)))
+      .filter((p) => !q || p.name.toLowerCase().includes(q))
       .sort((a, b) =>
         sort === "name" ? a.name.localeCompare(b.name) : sort === "duration" ? b.duration - a.duration : b.updatedAt.localeCompare(a.updatedAt),
       );
-  }, [projects, query, kind, sort]);
+  }, [projects, query, sort]);
 
   return (
     <>
@@ -56,20 +53,6 @@ export function ProjectsView() {
             className="h-10 border-white/[0.08] bg-black/20 pl-9"
           />
         </div>
-        <Segmented<KindFilter>
-          label="Filter by type"
-          value={kind}
-          onChange={setKind}
-          size="sm"
-          className="lg:w-auto"
-          options={[
-            { value: "all", label: "All" },
-            { value: "clip", label: "Clips" },
-            { value: "edit", label: "Edits" },
-            { value: "captions", label: "Captions" },
-            { value: "import", label: "Imports" },
-          ]}
-        />
         <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
           <SelectTrigger aria-label="Sort projects" className="h-10 w-full lg:w-44">
             <SelectValue />

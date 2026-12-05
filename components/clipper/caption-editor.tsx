@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Type } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -9,8 +9,18 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ColorField, Segmented, SliderField } from "@/components/common/fields";
 import { CAPTION_TEMPLATES } from "@/lib/sample-data";
-import { CAPTION_FONTS, CAPTION_FONTS_CSS, WEIGHT_LABEL, captionPreviewCss, captionSample, normalizeCaptionStyle } from "@/lib/caption-style";
-import type { AspectRatio, CaptionFont, CaptionPosition, CaptionStyle } from "@/lib/types";
+import {
+  ANIMATION_OPTIONS,
+  CAPTION_FONTS,
+  CAPTION_FONTS_CSS,
+  HIGHLIGHT_OPTIONS,
+  WEIGHT_LABEL,
+  captionPreviewCss,
+  captionSample,
+  normalizeCaptionStyle,
+  previewWord,
+} from "@/lib/caption-style";
+import type { AspectRatio, CaptionAnimation, CaptionFont, CaptionPosition, CaptionStyle } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const ASPECT_CLASS: Record<AspectRatio, string> = { "9:16": "aspect-[9/16]", "1:1": "aspect-square", "4:5": "aspect-[4/5]", "16:9": "aspect-video" };
@@ -46,7 +56,7 @@ export function CaptionEditor({
   const set = (patch: Partial<CaptionStyle>) => setStyle((s) => normalizeCaptionStyle({ ...s, ...patch }));
   const weights = CAPTION_FONTS.find((f) => f.name === style.font)?.weights ?? [400];
   const words = captionSample(title, style.wordsPerLine);
-  const highlight = style.highlightMode === "karaoke" || style.highlightMode === "word-pop";
+  const highlight = style.highlightMode !== "none";
 
   const apply = async (scope: ApplyScope) => {
     setApplying(scope);
@@ -60,7 +70,7 @@ export function CaptionEditor({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !applying && onOpenChange(o)}>
-      <DialogContent className="glass-strong max-h-[92svh] overflow-y-auto sm:max-w-4xl">
+      <DialogContent className="glass-strong max-h-[92svh] overflow-y-auto bg-[rgb(17_26_43/0.96)]! sm:max-w-4xl">
         {/* React 19 hoists this into <head>; it loads the caption fonts for the preview only */}
         <link rel="stylesheet" href={CAPTION_FONTS_CSS} precedence="default" />
         <DialogHeader>
@@ -90,14 +100,7 @@ export function CaptionEditor({
               <img src={thumbUrl} alt="" className="absolute inset-0 size-full object-cover" />
             )}
             <div className={cn("absolute inset-x-[5.5%] flex", POSITION_CLASS[style.position], style.align === "left" ? "justify-start" : style.align === "right" ? "justify-end" : "justify-center")}>
-              <p style={captionPreviewCss(style)} className="max-w-full break-words">
-                {words.map((w, i) => (
-                  <span key={i} style={highlight && i === 1 ? { color: style.highlightColor } : undefined}>
-                    {i > 0 ? " " : ""}
-                    {w}
-                  </span>
-                ))}
-              </p>
+              <PreviewLine style={style} words={words} />
             </div>
           </div>
           </div>
@@ -154,6 +157,22 @@ export function CaptionEditor({
               </div>
             </div>
 
+            <div className="grid gap-1.5">
+              <Label className="text-sm text-muted-foreground">Animation</Label>
+              <Select value={style.animation} onValueChange={(animation) => set({ animation: animation as CaptionAnimation })}>
+                <SelectTrigger aria-label="Caption animation" className="h-10 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ANIMATION_OPTIONS.map((a) => (
+                    <SelectItem key={a.value} value={a.value}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             <SliderField label="Size" value={style.fontSize} min={40} max={120} onChange={(fontSize) => set({ fontSize })} />
             <SliderField label="Words per line" value={style.wordsPerLine} min={2} max={8} onChange={(wordsPerLine) => set({ wordsPerLine })} />
 
@@ -173,11 +192,9 @@ export function CaptionEditor({
 
             <div className="grid gap-3">
               <ColorField label="Text colour" value={style.textColor} onChange={(textColor) => set({ textColor })} />
-              <div className="flex items-center justify-between gap-3">
-                <Label htmlFor="ce-highlight" className="text-sm text-muted-foreground">
-                  Highlight the spoken word
-                </Label>
-                <Switch id="ce-highlight" checked={highlight} onCheckedChange={(on) => set({ highlightMode: on ? "karaoke" : "none" })} />
+              <div className="grid gap-2">
+                <span className="text-sm text-muted-foreground">Highlight the spoken word</span>
+                <Segmented label="Highlight" size="sm" value={style.highlightMode} onChange={(highlightMode) => set({ highlightMode })} options={HIGHLIGHT_OPTIONS} />
               </div>
               {highlight && <ColorField label="Highlight colour" value={style.highlightColor} onChange={(highlightColor) => set({ highlightColor })} />}
               <div className="flex items-center justify-between gap-3">
@@ -210,5 +227,59 @@ export function CaptionEditor({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/* Line entrance animations, mirroring the worker's ASS tags (fade 120 ms, pop 80%→100%, bounce 70%→115%→100%, slide up). */
+const PREVIEW_CSS = `
+@media (prefers-reduced-motion: no-preference) {
+  .ce-anim-fade { animation: ce-fade 120ms ease-out both; }
+  .ce-anim-pop { animation: ce-pop 120ms ease-out both; }
+  .ce-anim-bounce { animation: ce-bounce 200ms ease-out both; }
+  .ce-anim-slide-up { animation: ce-slide 180ms ease-out both; }
+}
+@keyframes ce-fade { from { opacity: 0; } }
+@keyframes ce-pop { from { transform: scale(0.8); } }
+@keyframes ce-bounce { 0% { transform: scale(0.7); } 55% { transform: scale(1.15); } 100% { transform: scale(1); } }
+@keyframes ce-slide { from { transform: translateY(3.7cqw); } }
+`;
+
+const WORD_MS = 420;
+
+/** The sample line, replayed: words are "spoken" one by one, then the line starts again with its entrance. */
+function PreviewLine({ style, words }: { style: CaptionStyle; words: string[] }) {
+  const [tick, setTick] = useState(0);
+  // only rendered inside the open dialog (client-side), so window is available
+  const [still] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => {
+    if (still) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), WORD_MS);
+    return () => window.clearInterval(id);
+  }, [still]);
+  const cycle = words.length + 2; // a short pause on the full line before it replays
+  const step = tick % cycle;
+  const active = still ? 1 : Math.min(step, words.length - 1);
+  return (
+    <>
+      <style href="clipvella-caption-preview" precedence="default">
+        {PREVIEW_CSS}
+      </style>
+      <p key={still ? 0 : Math.floor(tick / cycle)} style={captionPreviewCss(style)} className={cn("max-w-full break-words", `ce-anim-${style.animation}`)}>
+        {words.map((w, i) => {
+          const s = previewWord(i, active, style.highlightMode, style.animation);
+          return (
+            <span key={i}>
+              {i > 0 ? " " : ""}
+              <span
+                className={cn("inline-block transition-transform duration-75", s.hidden && "invisible", s.underline && "underline decoration-[0.08em] underline-offset-[0.12em]")}
+                style={{ color: s.highlight ? style.highlightColor : undefined, transform: s.pop ? "scale(1.15)" : undefined }}
+              >
+                {w}
+              </span>
+            </span>
+          );
+        })}
+      </p>
+    </>
   );
 }

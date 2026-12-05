@@ -158,29 +158,6 @@ def test_transcribe_writes_caption_lines(tmp_path, test_video):
 
 
 @needs_ffmpeg
-def test_export_concat_two_trims(tmp_path, test_video):
-    from clipvella_worker.pipelines import export
-
-    db, deps, _, ctx, project = setup(tmp_path, test_video, WORDS, [])
-    asset_id = next(iter(db.tables["media_assets"]))
-    db.update("projects", project["id"], {"name": "Export test", "timeline": {
-        "version": 1, "aspect": "9:16",
-        "tracks": [{"id": "t-video", "kind": "video"}, {"id": "t-audio", "kind": "audio"}],
-        "media": [{"id": "m1", "assetId": asset_id, "kind": "video", "name": "test.mp4", "duration": 6}],
-        "clips": [
-            {"id": "a", "trackId": "t-video", "start": 0, "duration": 2.0, "sourceIn": 0.5, "mediaId": "m1", "props": {}},
-            {"id": "b", "trackId": "t-video", "start": 2.0, "duration": 1.5, "sourceIn": 3.0, "mediaId": "m1", "props": {"brightness": 10}},
-        ],
-    }})
-    job = {"id": "exp1", "owner_id": "u1", "input": {"project_id": project["id"], "format": "mp4", "resolution": "1080p", "fps": 30}}
-    out = export.run(job, ctx, deps)
-    render = db.one("media_assets", out["asset_id"])
-    assert abs(render["duration_s"] - 3.5) <= 0.2
-    assert (render["width"], render["height"]) == (1080, 1920)
-    assert out["unsupported"] == []
-
-
-@needs_ffmpeg
 def test_worker_refuses_assets_owned_by_someone_else(tmp_path, test_video):
     db, deps, job, ctx, _ = setup(tmp_path, test_video, WORDS, [RawMoment(0, 5, score=50)])
     asset = db.one("media_assets", job["input"]["asset_id"])

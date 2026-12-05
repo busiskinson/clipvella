@@ -1,8 +1,7 @@
-import type { Caption, CaptionStyle, CaptionTemplate } from "./types";
+import type { CaptionStyle, CaptionTemplate } from "./types";
 
 /**
- * Static catalogues (caption fonts, templates, default caption style, decorative gradients).
- * SAMPLE_CAPTIONS is only the starter text shown in Caption Studio before a project is opened.
+ * Static catalogues (caption templates, default caption style, decorative gradients).
  */
 
 /** Visual-only scene gradients used for thumbnails and placeholder previews. */
@@ -16,16 +15,6 @@ export const SCENES = [
 ] as const;
 
 export const sceneFor = (hue: number) => SCENES[Math.abs(hue) % SCENES.length];
-
-export const SAMPLE_CAPTIONS: Caption[] = [
-  { id: "c1", start: 0.0, end: 2.6, text: "Here's the one habit that changed everything" },
-  { id: "c2", start: 2.6, end: 5.4, text: "I started recording every single idea" },
-  { id: "c3", start: 5.4, end: 8.2, text: "and within thirty days my output doubled" },
-  { id: "c4", start: 8.2, end: 11.0, text: "Most people wait for the perfect moment" },
-  { id: "c5", start: 11.0, end: 14.0, text: "but momentum beats perfection every time" },
-];
-
-export const CAPTION_FONTS = ["Montserrat", "Poppins", "Bebas Neue", "Roboto", "Anton", "Oswald"] as const;
 
 export const DEFAULT_CAPTION_STYLE: CaptionStyle = {
   font: "Montserrat",
@@ -52,7 +41,7 @@ export const CAPTION_TEMPLATES: CaptionTemplate[] = [
   {
     id: "karaoke-violet",
     name: "Karaoke Violet",
-    description: "Bold words that fill with colour as they are spoken",
+    description: "Bold words that light up as they are spoken",
     style: { font: "Montserrat", fontWeight: 800, uppercase: false, textColor: "#F8FAFC", highlightColor: "#C4B5FD", highlightMode: "karaoke", animation: "pop", bgOpacity: 0, outlineWidth: 3, shadowBlur: 8 },
   },
   {

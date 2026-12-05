@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CAPTION_FONTS, captionSample, normalizeCaptionStyle } from "./caption-style";
+import { CAPTION_FONTS, captionSample, normalizeCaptionStyle, previewWord } from "./caption-style";
 
 describe("caption fonts", () => {
   it("lists only fonts and weights the worker has bundled, so the video matches the preview", () => {
@@ -48,5 +48,25 @@ describe("captionSample", () => {
 
   it("uses placeholder words when the title is empty", () => {
     expect(captionSample("", 3)).toEqual(["Your", "caption", "here"]);
+  });
+});
+
+describe("previewWord", () => {
+  it("karaoke lights up every word spoken so far", () => {
+    expect([0, 1, 2].map((i) => previewWord(i, 1, "karaoke", "none").highlight)).toEqual([true, true, false]);
+  });
+
+  it("word-pop and underline mark only the spoken word, like the worker", () => {
+    expect([0, 1, 2].map((i) => previewWord(i, 1, "word-pop", "none").pop)).toEqual([false, true, false]);
+    expect([0, 1, 2].map((i) => previewWord(i, 1, "underline", "none").underline)).toEqual([false, true, false]);
+    expect(previewWord(0, 1, "underline", "none").highlight).toBe(false);
+  });
+
+  it("typewriter hides words that are not spoken yet", () => {
+    expect([0, 1, 2].map((i) => previewWord(i, 1, "none", "typewriter").hidden)).toEqual([false, false, true]);
+  });
+
+  it("no highlight leaves every word plain", () => {
+    expect(previewWord(1, 1, "none", "pop")).toEqual({ hidden: false, highlight: false, pop: false, underline: false });
   });
 });

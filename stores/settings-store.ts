@@ -17,7 +17,6 @@ export interface Settings {
   reduceMotion: boolean;
   notifyOnComplete: boolean;
   weeklyDigest: boolean;
-  timelineSnapping: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -32,7 +31,6 @@ export const DEFAULT_SETTINGS: Settings = {
   reduceMotion: false,
   notifyOnComplete: true,
   weeklyDigest: false,
-  timelineSnapping: true,
 };
 
 interface SettingsState extends Settings {
