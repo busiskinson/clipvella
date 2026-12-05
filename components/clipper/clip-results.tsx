@@ -166,7 +166,7 @@ function ClipCard({
 
   return (
     <article className="glass flex h-full flex-col overflow-hidden rounded-2xl">
-      <div className={cn("relative mx-auto w-full bg-black", ASPECT_CLASS[aspect], aspect === "9:16" && "max-h-[420px] w-auto")}>
+      <div className={cn("relative mx-auto w-full bg-black", ASPECT_CLASS[aspect], aspect === "9:16" && "max-w-[236px]" /* 420px tall; children are absolute, so the width must be set */)}>
         {clip.videoUrl && !rendering ? (
           <video src={clip.videoUrl} poster={clip.thumbUrl ?? undefined} controls preload="none" className="absolute inset-0 size-full object-contain">
             <track kind="captions" />

@@ -73,8 +73,15 @@ export function CaptionEditor({
         </DialogHeader>
 
         <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+          {/* on one column the preview stays pinned at the top while the controls scroll under it */}
+          <div className="sticky -top-4 z-10 -mx-4 bg-background/90 px-4 py-2 backdrop-blur-md md:static md:mx-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
           <div
-            className={cn("relative mx-auto w-full overflow-hidden rounded-xl bg-black [container-type:inline-size]", ASPECT_CLASS[aspect], aspect === "9:16" && "max-h-[60svh] w-auto")}
+            className={cn(
+              "relative mx-auto w-full overflow-hidden rounded-xl bg-black [container-type:inline-size]",
+              ASPECT_CLASS[aspect],
+              // children are absolute: set the width, the aspect gives the height
+              aspect === "9:16" ? "max-w-[calc(36svh*9/16)] md:max-w-[calc(60svh*9/16)]" : "max-w-[calc(36svh*16/9)] md:max-w-none",
+            )}
             aria-label="Caption preview"
             role="img"
           >
@@ -92,6 +99,7 @@ export function CaptionEditor({
                 ))}
               </p>
             </div>
+          </div>
           </div>
 
           <div className="grid content-start gap-5">

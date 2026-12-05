@@ -10,7 +10,7 @@ export default function ProjectsPage() {
     <PageContainer>
       <PageHeader
         title="My Projects"
-        description="Every clip, edit, caption set and imported video you have made."
+        description="Every video you have clipped, with its generated clips."
         actions={<NewProjectButton />}
       />
       <ProjectsView />
